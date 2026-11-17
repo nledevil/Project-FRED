@@ -39,6 +39,7 @@ from . import local_ov
 
 try:
     import anthropic
+    import httpx
     _ANTHROPIC_ERR = None
 except Exception as exc:  # noqa: BLE001
     anthropic = None
@@ -50,6 +51,25 @@ BACKENDS = ("auto", "claude", "local")
 # the cloud again. Without this, every utterance during an outage pays a full
 # network timeout before falling back — which the listener hears as a hang.
 CLOUD_RETRY_SECS = 60.0
+
+# How long the Claude client waits before calling the cloud gone. The SDK's
+# defaults are for a server, not a child standing in front of him: connect 5 s,
+# read 600 s, and two retries. Drilled 2026-11-17 (no sound, a fake endpoint,
+# the real local brain behind it): with venue WiFi up but its uplink dead
+# (SYN into the void) the first answer came 16.3 s after the question; with a
+# connection that opens and then says nothing (a captive portal, a dead proxy)
+# it had not come after two minutes, and could have taken 30. Real replies,
+# web search included, never go more than ~1 s between stream events, so 8 s
+# of silence is an outage, not a slow answer. No SDK retries: the local model
+# *is* the retry, and CLOUD_RETRY_SECS brings the cloud back a minute later.
+# After this: refused 1.3 s, dead uplink ~2.5 s, silent connection ~8 s.
+CLOUD_TIMEOUTS = {"connect": 2.5, "read": 8.0, "write": 10.0, "pool": 2.5}
+CLOUD_RETRIES = 0
+
+
+def cloud_client_kw() -> dict:
+    """The Claude client's timeout and retry arguments (see CLOUD_TIMEOUTS)."""
+    return {"timeout": httpx.Timeout(**CLOUD_TIMEOUTS), "max_retries": CLOUD_RETRIES}
 
 # Said once, the first time a Claude failure drops a turn onto the local model,
 # and not again until the cloud has been seen working (V1). Without it a 3B
@@ -446,7 +466,7 @@ class Brain:
         key = api_key or os.environ.get("ANTHROPIC_API_KEY")
         if anthropic is not None and key:
             try:
-                self._client = anthropic.Anthropic(api_key=key)
+                self._client = anthropic.Anthropic(api_key=key, **cloud_client_kw())
             except Exception as exc:  # noqa: BLE001
                 self._ai_error = str(exc)
         elif anthropic is None:

@@ -230,6 +230,27 @@ prompt, 24 tools, nine event questions):
 - [ ] Our own OpenVINO conversion of qwen2.5-3b never stops generating
       (runs past end of turn) — unexplained, unneeded.
 
+## WiFi-loss drill (2026-11-17)
+
+How long a child waits for the first word when the cloud dies mid-event,
+drilled with fake endpoints and the real OpenVINO local brain, no sound:
+
+| how it dies | before (SDK defaults) | after (`brain.CLOUD_TIMEOUTS`) |
+|---|---|---|
+| refused (no route) | 1.3 s | 0.0 s |
+| venue WiFi up, uplink dead | 16.3 s | 2.5 s |
+| connects, then silence (captive portal) | >120 s (up to 30 min) | 8.0 s |
+
+The next question inside `CLOUD_RETRY_SECS` (60 s) goes straight to local
+(0.3 s). Real replies, web search included, never go >1 s between stream
+events, so the 8 s read timeout has ~8x headroom. Test:
+`tools/test_cloud_timeouts.py`.
+- [ ] Optional: a background probe of api.anthropic.com (every ~15 s) would
+      let even the *first* question in an outage go local at once, instead of
+      paying 2.5-8 s. Not built.
+- [ ] The 8 s case gets one filler then silence; a second "still thinking"
+      line at ~4 s would cover it.
+
 ## Field test at the 2026-12-09 STEM event
 
 Field-test mode (built 2026-11-16) records every turn in detail so the event
