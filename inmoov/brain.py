@@ -32,7 +32,7 @@ import os
 import re
 import time
 
-from . import commands, face_id, sysinfo
+from . import commands, face_id, fillers, sysinfo
 from .local_brain import (DEFAULT_HOST as LOCAL_HOST, DEFAULT_MODEL as LOCAL_MODEL,
                           LocalClient)
 
@@ -430,6 +430,10 @@ class Brain:
         # into each Claude turn so FRED can follow "he/it/that" back-references.
         self._history: list[dict] = []
         self._history_at = 0.0                 # monotonic time of the last turn
+        self._pondering = lambda *_: None     # this turn's on_thinking (respond sets it)
+        # What the last turn cost and who answered it — read by field-test mode
+        # (fieldlog.py) after respond() returns. Reset at the top of each turn.
+        self.turn_info: dict = {}
         self._max_exchanges = max(0, history_exchanges)
         self._idle_secs = history_idle_secs
         key = api_key or os.environ.get("ANTHROPIC_API_KEY")
@@ -813,14 +817,19 @@ class Brain:
         it for everything it will return in ``reply``, so a caller that speaks
         from the callback must not also speak the return value.
 
-        ``on_thinking`` (optional) is called once, the moment a turn is handed to
-        a language model — i.e. the matcher missed and an answer is now seconds
-        away rather than milliseconds. The assistant hangs the thinking earcon
-        off it (V1). Never called for matched commands, the conversation reset,
-        or the no-brain apology, all of which answer at once.
+        ``on_thinking(kind, slow)`` (optional) is called the moment a turn is
+        handed to a language model — i.e. the matcher missed and an answer is now
+        seconds away rather than milliseconds — with ``kind`` the fillers.py kind
+        of wait the question implies. The assistant hangs the thinking filler off
+        it (V1). It may be called again, before anything is said, when the model
+        starts a tool that means a wait (a search, the camera), so the filler
+        can say what is actually happening. Never called for matched commands,
+        the conversation reset, or the no-brain apology, which answer at once.
         """
         emit = on_sentence or (lambda _s: None)
-        pondering = on_thinking or (lambda: None)
+        pondering = on_thinking or (lambda *_: None)
+        self._pondering = pondering
+        self.turn_info = {}
         text = (text or "").strip()
         if not text:
             return {"reply": "", "source": "none", "actions": []}
@@ -890,7 +899,10 @@ class Brain:
             emit(reply)
             return {"reply": reply, "source": "none", "actions": []}
 
-        pondering()
+        # Which filler fits this question (see fillers.py), and whether the
+        # backend is the slow one — the local model never answers fast enough
+        # for chit-chat to skip its "Umm...".
+        pondering(fillers.classify(text), choice == "local")
         if choice == "claude":
             result = self._ask_llm(text, emit, "claude")
             # In auto, a Claude failure is exactly the case this whole module
@@ -907,6 +919,7 @@ class Brain:
                 # success is a new one and is announced again.
                 fresh = not self._cloud_failed_at
                 self._cloud_failed_at = time.monotonic()
+                self.turn_info["fell_back"] = True
                 if fresh:
                     emit(CLOUD_LOST_LINE)
                 result = self._ask_llm(text, emit, "local")
@@ -916,6 +929,27 @@ class Brain:
                 return result
             return result
         return self._ask_llm(text, emit, "local")
+
+    def _count_usage(self, which: str, model: str, resp) -> None:
+        """Add one model call's tokens to turn_info (for fieldlog). Never raises."""
+        try:
+            info = self.turn_info
+            info["backend"], info["model"] = which, model
+            info["calls"] = info.get("calls", 0) + 1
+            u = getattr(resp, "usage", None)
+            if u is None:
+                return
+            for key in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                        "cache_creation_input_tokens"):
+                v = getattr(u, key, None)
+                if isinstance(v, int):
+                    info[key] = info.get(key, 0) + v
+            stu = getattr(u, "server_tool_use", None)
+            n = getattr(stu, "web_search_requests", None) if stu else None
+            if isinstance(n, int):
+                info["web_searches"] = info.get("web_searches", 0) + n
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---- LLM turn (identical for both backends) ---------------------------
     def _ask_llm(self, text: str, emit, which: str) -> dict:
@@ -1033,10 +1067,31 @@ class Brain:
                     for event in stream:
                         if event.type == "text":
                             splitter.feed(event.text)
+                        elif (event.type == "content_block_start" and not said
+                                and getattr(event.content_block, "type", "")
+                                in ("tool_use", "server_tool_use")):
+                            # A search or a look is starting with nothing said
+                            # yet: let the filler name it ("Let me check.")
+                            # rather than whatever the question looked like.
+                            kind = fillers.tool_kind(
+                                getattr(event.content_block, "name", ""))
+                            if kind:
+                                self.turn_info.setdefault("tool_waits", []).append(kind)
+                                self._pondering(kind, True)
                         elif (event.type == "content_block_stop"
                                 and event.content_block.type == "text"):
                             splitter.feed("\n")
                     resp = stream.get_final_message()
+                self._count_usage(which, model, resp)
+                if resp.stop_reason == "refusal":
+                    # Declined, possibly mid-sentence: whatever is still in the
+                    # splitter is the half that was stopped, so it is dropped
+                    # rather than flushed. Sentences already spoken stay said.
+                    details = getattr(resp, "stop_details", None)
+                    refused = str(getattr(details, "category", None) or "")
+                    print(f"[Brain] {which} declined the turn "
+                          f"(category {refused or 'unknown'})")
+                    break
                 splitter.flush()
                 if resp.stop_reason == "pause_turn":
                     # A server-side search ran long and the API parked the turn

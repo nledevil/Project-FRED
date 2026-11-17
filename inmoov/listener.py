@@ -747,6 +747,10 @@ class Listener:
         crash never stops listening, whichever thread it is on.
         """
         tr = self._transcriber
+        # What each engine heard, for field-test mode (fieldlog.py) — read by
+        # the assistant as the turn starts. Plain words, never audio.
+        self.last_hearing = {"vosk": text, "refined": None, "asr_s": None,
+                             "secs": round(len(utt or b"") / 32000, 2), "path": "vosk"}
         if tr is None or not tr.ready() or not utt:
             self._safe(then, text)
             return
@@ -756,18 +760,21 @@ class Listener:
         probe = _strip_wake(text)
         try:
             if self._quick(probe or text):
+                self.last_hearing["path"] = "quick"
                 self._safe(then, text)
                 return
         except Exception as exc:  # noqa: BLE001 - a broken probe is not a lost sentence
             print(f"[Listener] quick probe failed: {exc}")
         if not self._refine_busy.acquire(blocking=False):
             self._refine_fallbacks += 1
+            self.last_hearing["path"] = "busy"
             self._safe(then, text)
             return
 
         def work():
             self._on_hearing(True)
             try:
+                t_asr = time.monotonic()
                 try:
                     better = tr.transcribe(utt)
                 except Exception as exc:  # noqa: BLE001 - a broken model is Vosk's words
@@ -788,6 +795,9 @@ class Listener:
                         print(f"[Listener] whisper: {better!r} (vosk: {text!r})")
                 else:
                     self._refine_fallbacks += 1
+                self.last_hearing = {**self.last_hearing, "refined": better or None,
+                                     "asr_s": round(time.monotonic() - t_asr, 3),
+                                     "path": "refined" if better else "vosk-kept"}
                 self._safe(then, better or text)
             finally:
                 self._refine_busy.release()

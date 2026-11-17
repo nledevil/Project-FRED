@@ -46,6 +46,7 @@ from inmoov import weather as weather_mod  # noqa: E402
 from inmoov.images import ImageMaker, BACKENDS as IMAGE_BACKENDS  # noqa: E402
 from inmoov import uplink as uplink_mod    # noqa: E402
 from inmoov import heardlog                # noqa: E402
+from inmoov import fieldlog                # noqa: E402
 from inmoov import wakestats               # noqa: E402
 from inmoov import uttercap                # noqa: E402
 from inmoov import phrases as phrases_mod  # noqa: E402
@@ -251,7 +252,8 @@ _assistant = Assistant(_ctrl, _status_led, _tracker, _sound,  # voice: wake word
                        # Say "Hmm..." when a model keeps him silent this long (V1).
                        earcon_after=float(_voice_cfg.get("earcon_after", EARCON_AFTER)),
                        earcon=bool(_voice_cfg.get("earcon", True)),
-                       earcon_text=str(_voice_cfg.get("earcon_text") or ""))
+                       earcon_text=str(_voice_cfg.get("earcon_text") or ""),
+                       smart_fillers=bool(_voice_cfg.get("smart_fillers", True)))
 # The earcon into the TTS cache now, for the same reason the voice is warmed
 # above: the first slow answer of the day should not also pay a render.
 threading.Thread(target=_assistant.warm_earcon, name="earcon-warm", daemon=True).start()
@@ -320,6 +322,76 @@ _event = EventMode(enabled=bool(_event_cfg.get("enabled")),
                    cart_speed=int(_event_cfg.get("cart_speed", 120)))
 wakestats.set_event(_event.enabled)          # tag the wake tally from the first boot state
 _assistant.listener.set_event_strict(_event.enabled)   # V4: match the wake-gate strictness to boot event state
+# Field-test mode: a detailed record of every turn plus health samples, for
+# fixing things after an event (inmoov/fieldlog.py, tools/fieldtest_report.py).
+_ft_cfg = _settings.get("fieldtest", {})
+_fieldlog = fieldlog.log()
+_fieldlog.health_every = max(10.0, float(_ft_cfg.get("health_every", 60)))
+
+
+def _tcp_ok(host: str, port: int, timeout: float = 1.0) -> bool:
+    import socket
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _field_health() -> dict:
+    """What the room was like, cheaply: one sample a minute while field-testing.
+    Every part is best-effort — a missing reading is None, never an exception."""
+    out: dict = {}
+    try:
+        out["soc_c"] = sysinfo.soc_temp_c()
+    except Exception:  # noqa: BLE001
+        out["soc_c"] = None
+    try:
+        out["load1"] = round(os.getloadavg()[0], 2)
+    except OSError:
+        out["load1"] = None
+    try:
+        mem = dict(line.split(":", 1) for line in open("/proc/meminfo"))
+        tot = int(mem["MemTotal"].split()[0]); avail = int(mem["MemAvailable"].split()[0])
+        out["mem_used_pct"] = round(100 * (1 - avail / tot), 1)
+    except Exception:  # noqa: BLE001
+        out["mem_used_pct"] = None
+    try:
+        wifi = {}
+        for line in open("/proc/net/wireless").read().splitlines()[2:]:
+            name, rest = line.split(":", 1)
+            parts = rest.split()
+            wifi[name.strip()] = {"link": float(parts[1].rstrip(".")),
+                                  "dbm": float(parts[2].rstrip("."))}
+        out["wifi"] = wifi
+    except Exception:  # noqa: BLE001
+        out["wifi"] = None
+    try:
+        st = os.statvfs(str(ROOT))
+        out["disk_free_gb"] = round(st.f_bavail * st.f_frsize / 1e9, 1)
+    except OSError:
+        out["disk_free_gb"] = None
+    out["internet"] = _tcp_ok("api.anthropic.com", 443, 2.0)
+    out["head_pi"] = _tcp_ok("10.0.0.10", 22, 0.5)
+    out["chest_pi"] = _tcp_ok("10.0.0.11", 22, 0.5)
+    try:
+        b = _assistant.brain.status()
+        out["brain"] = {k: b.get(k) for k in ("backend", "active", "claude_model",
+                                              "local_model") if k in b}
+    except Exception:  # noqa: BLE001
+        out["brain"] = None
+    try:
+        out["listening"] = _assistant.listener.is_running()
+        out["can_speak"] = _assistant._sound.can_speak()
+    except Exception:  # noqa: BLE001
+        pass
+    out["event"] = _event.enabled
+    return out
+
+
+_fieldlog.set_health_source(_field_health)
+if _ft_cfg.get("enabled"):
+    _fieldlog.set(True, by="boot")
 _cart = CartClient(host=str(_display_cfg.get("host", "") or ""),
                    port=int(_display_cfg.get("port", 8081)),
                    token=str(_display_cfg.get("token", "") or ""))
@@ -506,6 +578,7 @@ def _state() -> dict:
             "diagnostic": _diagnostic.status(),
             "voice": _assistant.status(), "servos": servos, "settings": _settings,
             "audit": _audit_state(),
+            "fieldtest": {"enabled": _fieldlog.enabled, "turns": _fieldlog.status()["turns"]},
             "brain": _assistant.brain.status(),
             "event": _event.status(),
             "sensors": _sensors.state(), "greet": _greeter.state()}
@@ -1191,6 +1264,82 @@ def api_heard_download():
                                        "attachment; filename=heard.jsonl"})
 
 
+@app.get("/api/fieldtest")
+@protected
+def api_fieldtest_status():
+    """Field-test mode: on/off, today's counts, and whether audio is captured."""
+    return jsonify({**_fieldlog.status(), "audio": uttercap.cap().enabled})
+
+
+@app.post("/api/fieldtest")
+@protected
+def api_fieldtest():
+    """``{"enabled": bool, "audio": bool}``. Both persist.
+
+    ``audio`` is the separate utterance-audio capture (uttercap.py): recordings
+    of what children said to him. Its own switch on purpose — the turn log is
+    words and timings; audio is a decision about consent, made each time."""
+    data = request.get_json(force=True) or {}
+    if "enabled" in data:
+        _fieldlog.set(bool(data["enabled"]), by="panel")
+        _settings.setdefault("fieldtest", {})["enabled"] = _fieldlog.enabled
+        _log.event(f"field test {'on' if _fieldlog.enabled else 'off'}")
+    if "audio" in data:
+        on = bool(data["audio"])
+        uttercap.configure(enabled=on)
+        _settings.setdefault("voice", {}).setdefault("capture", {})["enabled"] = on
+        _fieldlog.event("audio_capture", on=on)
+        _log.event(f"utterance audio capture {'on' if on else 'off'}")
+    if data:
+        save_settings(_settings)
+    return jsonify({**_fieldlog.status(), "audio": uttercap.cap().enabled})
+
+
+@app.post("/api/fieldtest/flag")
+@protected
+def api_fieldtest_flag():
+    """The operator's verdict on FRED's last answer: ``{"verdict": "good"|"bad",
+    "note": str}``. One tap on the event phone; the note is optional."""
+    data = request.get_json(force=True) or {}
+    row = _fieldlog.flag(str(data.get("verdict", "")), str(data.get("note", "")),
+                         turn_id=data.get("turn"))
+    return jsonify({"ok": _fieldlog.enabled, **row})
+
+
+@app.post("/api/fieldtest/note")
+@protected
+def api_fieldtest_note():
+    """A free-form observation, timestamped: ``{"text": "gym got loud"}``."""
+    data = request.get_json(force=True) or {}
+    row = _fieldlog.note(str(data.get("text", "")))
+    return jsonify({"ok": _fieldlog.enabled and bool(row["text"]), **row})
+
+
+@app.get("/api/fieldtest/bundle.zip")
+@protected
+def api_fieldtest_bundle():
+    """Everything a field test produced, in one download: the field logs, the
+    heard log, the wake tally, and captured audio if any was."""
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in _fieldlog.files():
+            z.write(f, f"fieldtest/{f.name}")
+        for name in ("heard.jsonl", "wakestats.jsonl"):
+            f = ROOT / "logs" / name
+            if f.exists():
+                z.write(f, name)
+        cap_dir = ROOT / str(_voice_cfg.get("capture", {}).get("dir", "logs/utterances"))
+        if cap_dir.is_dir():
+            for f in sorted(cap_dir.glob("*.wav")):
+                z.write(f, f"utterances/{f.name}")
+    stamp = time.strftime("%Y%m%d-%H%M")
+    return app.response_class(buf.getvalue(), mimetype="application/zip",
+                              headers={"Content-Disposition":
+                                       f"attachment; filename=fred-fieldtest-{stamp}.zip"})
+
+
 @app.get("/api/uplink")
 def api_uplink_status():
     """The WiFi FRED *joins* — the school's, the workshop's — not the one he
@@ -1638,7 +1787,7 @@ def api_voice():
     if data.get("interrupt"):
         # Stop him mid-sentence, the same way talking over him does. Handy from
         # the panel when he is answering the wrong question at an event.
-        _assistant.interrupt()
+        _assistant.interrupt("stop_button")
     if "at_boot" in data:
         # Whether he starts listening by himself after a reboot. Distinct from
         # "on", which is about right now — the chest panel offers both because

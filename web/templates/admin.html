@@ -254,6 +254,7 @@
       <a href="#sec-pin" data-sec="sec-pin">Panel PIN</a>
       <a href="#sec-brain" data-sec="sec-brain">Brain</a>
       <a href="#sec-event" data-sec="sec-event">Event mode</a>
+      <a href="#sec-fieldtest" data-sec="sec-fieldtest">Field test</a>
       <a href="#sec-audit" data-sec="sec-audit">Audit mode</a>
       <a href="#sec-diag" data-sec="sec-diag">Diagnostic mode</a>
       <a href="#sec-appearance" data-sec="sec-appearance">Appearance</a>
@@ -382,6 +383,37 @@
        interrupted by voice — and the cart's speed ceiling drops to <b id="eventSpeed">120</b> of 300
        on a machine that weighs 350&nbsp;lb. It is not a safety interlock; the e-stop and the deadman
        are. It is how you avoid needing them. Live (no Save needed); persists across reboots.</p>
+  </section>
+
+  <section class="panel" id="sec-fieldtest">
+    <p class="phead">Field test</p>
+    <div class="row" style="margin-bottom:12px">
+      <div class="label"><b>Record every turn in detail</b>
+        <span>timings, fillers, models, interruptions, health — for fixing things after</span></div>
+      <div class="grow"></div>
+      <span id="ftStatus" class="badge">…</span>
+      <label class="switch" style="margin-left:10px">
+        <input type="checkbox" id="ftOn" onchange="onFieldtest({enabled: this.checked})"> Field test</label>
+    </div>
+    <div class="row" style="margin-bottom:12px">
+      <div class="label"><b>Also keep the audio</b>
+        <span>WAV of each utterance spoken <i>to</i> him — only with consent</span></div>
+      <div class="grow"></div>
+      <label class="switch">
+        <input type="checkbox" id="ftAudio" onchange="onFieldtest({audio: this.checked})"> Audio</label>
+    </div>
+    <div class="row" style="margin-bottom:12px">
+      <input type="text" id="ftNoteText" placeholder="Field note — e.g. gym got loud" maxlength="500"
+             style="flex:1" onkeydown="if(event.key==='Enter')ftAdminNote()">
+      <button class="vbtn" onclick="ftAdminNote()">Add note</button>
+      <a class="vbtn" href="/api/fieldtest/bundle.zip" style="margin-left:8px">⬇ Download bundle</a>
+    </div>
+    <p class="hint">On, each turn writes one row to <code>logs/fieldtest/&lt;date&gt;.jsonl</code>: what each
+       speech engine heard, how long until the filler and the first word, which filler and model, tokens,
+       and whether he was talked over or walked away from. A health sample (temperature, WiFi, cloud,
+       Pis) lands every minute, and the chat tab grows 👍 👎 📝 buttons for rating his last answer.
+       Like the heard log, only what he was addressed with is kept — never the room, never images.
+       Audio is a separate switch. Afterwards: <code>tools/fieldtest_report.py</code>.</p>
   </section>
 
   <section class="panel" id="sec-audit">
@@ -1501,6 +1533,28 @@ function reflectEvent(s) {
   if (s.cart_speed) document.getElementById('eventSpeed').textContent = s.cart_speed;
 }
 async function loadEvent() { reflectEvent(await api('/api/event')); }
+function reflectFieldtest(f) {
+  if (!f || f.error) return;
+  document.getElementById('ftOn').checked = !!f.enabled;
+  document.getElementById('ftAudio').checked = !!f.audio;
+  const el = document.getElementById('ftStatus');
+  el.textContent = f.enabled ? `recording · ${f.turns} turns · ${f.flags} flags` : 'off';
+  el.className = 'badge' + (f.enabled ? ' live' : '');
+}
+async function loadFieldtest() { reflectFieldtest(await api('/api/fieldtest')); }
+async function onFieldtest(change) {
+  reflectFieldtest(await api('/api/fieldtest', change));
+  if ('enabled' in change) toast(change.enabled ? 'Field test on — recording every turn' : 'Field test off');
+  if ('audio' in change) toast(change.audio ? 'Utterance audio is being kept' : 'Audio capture off');
+}
+async function ftAdminNote() {
+  const box = document.getElementById('ftNoteText');
+  if (!box.value.trim()) return;
+  const r = await api('/api/fieldtest/note', {text: box.value});
+  toast(r.ok ? 'Note saved' : 'Field test is off', !r.ok);
+  if (r.ok) box.value = '';
+  loadFieldtest();
+}
 async function onEvent(on) {
   reflectEvent(await api('/api/event', { enabled: on }));
   toast(on ? 'Event mode on — shorter answers, slower cart' : 'Event mode off');
@@ -1828,6 +1882,7 @@ loadBoards(false);
 loadAudit();
 loadBrain();
 loadEvent();
+loadFieldtest();
 loadVolume();
 load();
 refreshDisplay();

@@ -84,6 +84,8 @@ GATED = [
     # What people said to him. Bystander speech is never logged, but this is
     # still a record of visitors' voices and belongs behind the PIN.
     "/api/heard", "/api/heard.jsonl",
+    "/api/fieldtest", "/api/fieldtest/bundle.zip", "/api/fieldtest/flag",
+    "/api/fieldtest/note",
     # Playing a sound is open; choosing how loud everything is, is not. Zero is
     # a mute that looks like broken hardware to whoever is standing there, and
     # full scale in a hall is its own disruption. Reading it stays open.
@@ -103,6 +105,9 @@ GATED = [
     # Starting the self-test makes him speak; the motion test moves every
     # joint. Reading either's results stays open — the chest panel polls them.
     "/api/selftest", "/api/selftest/motion",
+    # Poses: playing one moves every joint in it, and the list is part of the
+    # arm setup it sits beside.
+    "/api/poses", "/api/poses/go", "/api/poses/delete",
 ]
 OPEN = [
     "/api/cart/stop",       # never, ever gated

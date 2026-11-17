@@ -26,7 +26,7 @@ import numpy as np
 
 from pathlib import Path
 
-from . import commands, heardlog
+from . import commands, fieldlog, fillers, heardlog
 from .brain import LOOK_MIN_SECS, Brain
 from .listener import ARM_WINDOW, Listener
 
@@ -126,6 +126,16 @@ class Assistant:
         self.earcon = bool(earcon)
         self.earcon_text = (earcon_text or EARCON_TEXT).strip() or EARCON_TEXT
         self._earcon_due = 0.0
+        # Smart fillers (fillers.py): the line fits the question — "Checking."
+        # for a search, "Umm..." (late, and only if needed) for chit-chat —
+        # instead of "Hmm, let me think." before everything. Off, every turn
+        # gets earcon_text exactly as before.
+        self.smart_fillers = bool(smart_fillers)
+        self._picker = fillers.Picker()
+        self._earcon_line = self.earcon_text   # the line the pending filler will say
+        self._earcon_kind = ""                 # its fillers.py kind
+        self._fillers_played: list[str] = []   # kinds already said this turn
+        self._ft = fieldlog.NULL_TURN          # this turn's field-test record
         self._speak_lock = threading.Lock()
         # Barge-in: set to cut the current reply short because someone started
         # talking over him. Speech checks it between clips and inside the wait
@@ -209,6 +219,7 @@ class Assistant:
             "earcon": self.earcon,                  # the thinking line at all
             "earcon_after": self.earcon_after,      # seconds of silence before it; 0 = at once
             "earcon_text": self.earcon_text,
+            "smart_fillers": self.smart_fillers,    # the line fits the question
             "ai_available": self.brain.ai_available(),
             "can_speak": self._sound.can_speak(),
             "last_heard": self._last_heard,
@@ -258,15 +269,40 @@ class Assistant:
         # by the speaker thread the instant real audio starts (or here, if the
         # brain fails and no audio ever comes).
         self._thinking = True
+        self._fillers_played = []
+        ft = self._ft = fieldlog.log().begin(text, source)
+        if ft is not fieldlog.NULL_TURN:
+            hearing = dict(getattr(self.listener, "last_hearing", None) or {})
+            if source == "voice" and hearing:
+                ft.set(hearing=hearing)
+            ft.set(event=bool(getattr(getattr(self.ctx, "event", None), "enabled", False)),
+                   smart_fillers=self.smart_fillers)
 
         sentences: queue.Queue = queue.Queue()      # unbounded: never stall the brain
+        answering = [False]
+        spoken: list[str] = []                      # what he actually says (fieldlog)
+
+        def say(sentence: str) -> None:
+            # The model's own "Let me check that for you." right after FRED
+            # already said "Let me check." is the same thing twice: drop it.
+            # Only before the real answer starts, and only a pure announcement.
+            if (not answering[0] and self._fillers_played
+                    and fillers.is_announcement(sentence)):
+                print(f"[Assistant] dropped a second filler: {sentence!r}")
+                ft.add("dropped", sentence)
+                return
+            ft.mark("first_sentence")
+            spoken.append(sentence)
+            answering[0] = True
+            sentences.put(sentence)
+
         speaker = threading.Thread(target=self.speak_stream, args=(_drain(sentences),),
                                    name="speaker", daemon=True)
         speaker.start()
         try:
             # respond() emits every sentence it will return, so speaking is
             # entirely the speaker thread's job — don't also speak result["reply"].
-            result = self.brain.respond(text, on_sentence=sentences.put,
+            result = self.brain.respond(text, on_sentence=say,
                                         on_thinking=self._on_thinking)
         finally:
             sentences.put(None)                     # end of stream, even on error
@@ -305,6 +341,19 @@ class Assistant:
         if self._log and self._last_reply:
             self._log.fred(self._last_reply, source=self._last_source,
                            actions=result.get("actions"))
+        if ft is not fieldlog.NULL_TURN:
+            try:
+                ft.set(route="matched" if result.get("matched") else result.get("source", ""),
+                       matched=result.get("matched", ""),
+                       reply=" ".join(spoken)[:600],
+                       words=len(" ".join(spoken).split()),
+                       actions=result.get("actions", []),
+                       refused=result.get("refused"), error=result.get("error"),
+                       asked_back=source == "voice" and _ends_on_question(self._last_reply),
+                       brain=dict(getattr(self.brain, "turn_info", None) or {}))
+                fieldlog.log().finish(ft)
+            except Exception as exc:                 # noqa: BLE001
+                print(f"[Assistant] field log failed: {exc}")
         return result
 
     # Someone has to have walked well out of both cones for this: the firmware
@@ -344,7 +393,7 @@ class Assistant:
             return
         if self._log:
             self._log.event("Stopped — they walked away.")
-        self.interrupt()
+        self.interrupt("walked_away")
 
     def _somebody_near(self) -> bool:
         """Is any distance sensor still reading somebody in front of him?
@@ -368,7 +417,7 @@ class Assistant:
                     return True
         return False
 
-    def interrupt(self) -> None:
+    def interrupt(self, reason: str = "barge") -> None:
         """Stop the reply in progress. Someone is talking over him.
 
         Cuts the audio immediately and unwinds ``speak_stream``; the brain may
@@ -380,6 +429,11 @@ class Assistant:
             # otherwise indistinguishable from a crash, and if this starts
             # appearing when nobody is talking it is the thing to look at.
             self._log.event("Interrupted — someone spoke over him")
+        if self._speaking or self._thinking:
+            # Field test: why the turn was cut — talked over ("barge"), walked
+            # away from, superseded by the next question, or the Stop button.
+            self._ft.set(interrupted=reason)
+            self._ft.mark("interrupted")
         self._interrupt.set()
         self._sound.stop()
 
@@ -399,7 +453,7 @@ class Assistant:
         with self._turn_lock:
             running = self._turn
         if running is not None and running.is_alive():
-            self.interrupt()
+            self.interrupt("new_turn")
             # Short join: the point is to serialise turns, not to stall the mic.
             # interrupt() has already killed the audio, so this returns quickly;
             # the timeout is a backstop for a brain call that is mid-request.
@@ -417,6 +471,7 @@ class Assistant:
             print(f"[Assistant] turn failed: {exc}")
 
     def _on_wake(self) -> None:
+        fieldlog.log().event("bare_wake")      # "Fred" alone — he answers "Yes?"
         if self._log:
             self._log.event("Heard his name — listening…")
         # Start watching for a face now rather than when the question arrives.
@@ -432,21 +487,53 @@ class Assistant:
 
     # ---- lip-synced speech ------------------------------------------------
     # ---- the thinking earcon (V1) ----------------------------------------
-    def _on_thinking(self) -> None:
-        """The brain has handed this turn to a language model: start the clock
-        on the earcon. Called on the brain's thread; the speaker thread, already
-        waiting for the first sentence, is the one that acts on it."""
-        if self.earcon:
-            self._earcon_due = time.monotonic() + self.earcon_after
+    def _on_thinking(self, kind: str | None = None, slow: bool = False) -> None:
+        """The brain has handed this turn to a language model (or, called again,
+        the model has started a tool that means a wait): arm the filler.
+
+        ``kind`` is the fillers.py kind of wait; ``slow`` says the backend is
+        the local model, which never answers fast enough for chit-chat to go
+        without one. Called on the brain's thread; the speaker thread, already
+        waiting for the first sentence, is the one that acts on it.
+
+        At most two fillers a turn, never the same kind twice: "Umm... let me
+        check." when a chat question turns into a search is natural; "Let me
+        check. Let me check." is not.
+        """
+        self._ft.mark("model")
+        self._ft.add("kinds", kind or "think")
+        if not self.earcon:
+            return
+        now = time.monotonic()
+        if not self.smart_fillers or kind is None:
+            if self._fillers_played or self._earcon_due:
+                return
+            self._earcon_line, self._earcon_kind = self.earcon_text, "think"
+            self._earcon_due = now + self.earcon_after
+            return
+        if kind in self._fillers_played or len(self._fillers_played) >= 2:
+            return
+        if self._fillers_played and kind == "chat":
+            return
+        pending = self._earcon_due
+        if pending and self._earcon_kind != "chat":
+            return                      # a specific line is already on its way
+        delay = 0.0 if slow else fillers.DELAYS.get(kind, 0.0)
+        due = now + self.earcon_after + delay
+        self._earcon_line, self._earcon_kind = self._picker.line(kind), kind
+        self._earcon_due = min(pending, due) if pending else due
 
     def warm_earcon(self) -> None:
         """Render the earcon into the TTS cache, so the first slow answer of the
         day does not pay a synthesis on top of the wait it exists to cover.
         Safe with no TTS backend, and never raises — it runs on a boot thread."""
-        try:
-            self._sound.render_tts(self.earcon_text, speed=150)
-        except Exception as exc:  # noqa: BLE001
-            print(f"[Assistant] earcon warm-up failed: {exc}")
+        lines = fillers.all_lines() if self.smart_fillers else []
+        for line in [self.earcon_text] + [x for x in lines if x != self.earcon_text]:
+            try:
+                self._sound.render_tts(line, speed=150)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[Assistant] earcon warm-up failed: {exc}")
+                return
 
     def _await_first(self, rendered: queue.Queue):
         """Wait for the first rendered clip of a reply, saying "Hmm..." if the
@@ -454,8 +541,8 @@ class Assistant:
         ignored, and a child repeats the question into a second turn.
 
         Returns ``(path, pondered)``: the clip (None when the renderer finished
-        with nothing), and whether the earcon was played first. Once only per
-        turn, never when a barge-in has already cut the turn short, and never
+        with nothing), and whether a filler was played first. At most two per
+        turn (see _on_thinking), never when a barge-in has already cut the turn short, and never
         for a turn no model is answering (``_earcon_due`` stays 0 for those:
         matched commands, greetings, the wake "Yes?").
         """
@@ -468,23 +555,30 @@ class Assistant:
             if self._interrupt.is_set():
                 return None, pondered
             due = self._earcon_due
-            if pondered or not due or time.monotonic() < due:
+            if not due or time.monotonic() < due:
                 continue
             self._earcon_due = 0.0
-            pondered = self._ponder()
+            # Recorded before playing, so a tool starting meanwhile cannot
+            # queue the same kind again (see _on_thinking).
+            self._fillers_played.append(self._earcon_kind or "think")
+            pondered = self._ponder() or pondered
 
     def _ponder(self) -> bool:
         """Play the earcon, jaw and all, leaving him *thinking*: the chest HUD
         shows THINKING again the moment it ends, not SPEAKING, because the
         answer is still on its way. True if it played."""
         try:
-            path = self._sound.render_tts(self.earcon_text, speed=150)
+            path = self._sound.render_tts(self._earcon_line or self.earcon_text, speed=150)
         except Exception as exc:  # noqa: BLE001
             print(f"[Assistant] earcon render failed: {exc}")
             return False
         if path is None or self._interrupt.is_set():
             return False
+        self._ft.mark("filler")
+        self._ft.add("fillers", {"line": self._earcon_line or self.earcon_text,
+                                 "kind": self._earcon_kind or "think"})
         played = self._play_chunk(path, pad=True, pondering=True)
+        self._ft.mark("filler_end", once=False)
         self._speaking = False          # it was a filler, and it is over
         return played
 
@@ -606,6 +700,7 @@ class Assistant:
             self._speaking = True
             if not pondering:
                 self._thinking = False  # sound is out: he's answering, not pondering
+                self._ft.mark("first_audio")
             self._animate_jaw(levels, frame_dt, epoch)
             while self._sound.is_playing():                          # let audio finish
                 if self._interrupt.is_set():

@@ -457,6 +457,11 @@
           <button id="stopBtn" class="vbtn stop" onclick="stopFred()"
                   title="Stop FRED talking now">✋ Stop</button>
           <button id="clearLogBtn" class="vbtn" onclick="clearLog()" title="Clear transcript">🗑</button>
+          <span id="ftBar" hidden title="Field test: rate FRED's last answer">
+            <button class="vbtn" onclick="ftFlag('good')" title="That answer was good">👍</button>
+            <button class="vbtn" onclick="ftFlag('bad')" title="That answer was wrong or awkward">👎</button>
+            <button class="vbtn" onclick="ftNote()" title="Write a field note">📝</button>
+          </span>
           <button id="listenBtn" class="vbtn" onclick="toggleListen()" disabled>🎤 Listen</button>
         </div>
         <div class="chat" id="chatLog"></div>
@@ -611,6 +616,36 @@ async function load() {
   initVoice();
   render();
   if (!_headPoll) { _headPoll = makePoll(pollHead, 120); _headPoll.start(); }   // ~8 Hz: face mirrors the real robot
+  ftRefresh();
+  if (!window._ftTimer) window._ftTimer = setInterval(ftRefresh, 15000);
+}
+
+// ---- field test: the operator's verdict on each answer --------------------
+// Shown only while field-test mode is on (admin page → Field test). 👎 asks
+// for an optional one-line why; both land beside the turn in the field log.
+async function ftRefresh() {
+  let on = false;
+  try { const f = await api('/api/fieldtest'); on = !!(f && f.enabled); } catch (e) {}
+  document.getElementById('ftBar').hidden = !on;
+}
+async function ftFlag(verdict) {
+  let note = '';
+  if (verdict === 'bad') {
+    note = prompt('What was wrong? (optional — e.g. misheard, too slow, wrong answer, awkward filler)') ;
+    if (note === null) return;            // cancelled
+  }
+  try {
+    const r = await api('/api/fieldtest/flag', {verdict, note});
+    toast(r.ok ? (verdict === 'good' ? '👍 noted' : '👎 noted') : 'Field test is off', !r.ok);
+  } catch (e) { toast('Could not save the flag', true); }
+}
+async function ftNote() {
+  const text = prompt('Field note (e.g. "gym got loud", "WiFi dropped", "kids loved the painting")');
+  if (!text) return;
+  try {
+    const r = await api('/api/fieldtest/note', {text});
+    toast(r.ok ? '📝 noted' : 'Field test is off', !r.ok);
+  } catch (e) { toast('Could not save the note', true); }
 }
 
 // ---- voice / talk to FRED (chat transcript) ----------------------------

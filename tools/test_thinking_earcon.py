@@ -212,8 +212,10 @@ def main() -> int:
     print("warm_earcon pre-renders it, and survives a dead TTS")
     a, s = make(earcon_after=0.15, delay=0.0)
     a.warm_earcon()
-    check("the earcon is in the cache before anyone asks", s.rendered == [A.EARCON_TEXT],
+    check("the earcon is in the cache before anyone asks", s.rendered[:1] == [A.EARCON_TEXT],
           str(s.rendered))
+    check("...and so is every smart filler line",
+          set(A.fillers.all_lines()) <= set(s.rendered), str(s.rendered))
     s.render_tts = lambda *a_, **k: (_ for _ in ()).throw(RuntimeError("piper gone"))
     a.warm_earcon()
     check("a render failure at boot is swallowed", True)

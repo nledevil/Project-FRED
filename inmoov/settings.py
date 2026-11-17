@@ -204,6 +204,15 @@ DEFAULT_SETTINGS = {
         "max_words": 25,          # spoken answers; the mic is deaf while he talks
         "cart_speed": 120,        # of cart.py's 300, on a machine weighing 350 lb
     },
+    "fieldtest": {
+        # Field-test mode: one row per turn (timings, filler, route, model,
+        # tokens, interruptions) + a health sample a minute + the operator's
+        # 👍/👎 and notes, in logs/fieldtest/<date>.jsonl. Only what FRED was
+        # addressed with; no audio (that is voice.capture). See fieldlog.py and
+        # tools/fieldtest_report.py. Live from the panel; persists.
+        "enabled": False,
+        "health_every": 60,       # seconds between health samples
+    },
     "voice": {
         "enabled": False,             # start the "Fred" wake-word listener at boot
         "gain": 1.0,                  # software mic boost (analog capture is already
@@ -287,6 +296,10 @@ DEFAULT_SETTINGS = {
         "earcon": True,
         "earcon_after": 0.0,
         "earcon_text": "Hmm, let me think.",
+        # Pick the filler to fit the question (fillers.py): "Let me check." for a
+        # search, "Let me look." for the camera, a late "Umm..." for chit-chat.
+        # False: earcon_text before every model turn, as before.
+        "smart_fillers": True,
                                       # Haiku answers in ~0.7s vs Opus's ~1.7s; for one- or
                                       # two-sentence spoken replies that trade is worth it.
     },

@@ -277,20 +277,20 @@ def main() -> int:
     fired = []
     said = []
     b.respond("tell me about the moon", on_sentence=said.append,
-              on_thinking=lambda: fired.append(len(said)))
+              on_thinking=lambda *_: fired.append(len(said)))
     check("a Claude turn fires it once", fired == [0], str(fired))
     check("...before anything was spoken", fired and fired[0] == 0, str(fired))
     fired = []
-    b.respond("let's start over", on_thinking=lambda: fired.append(1))
+    b.respond("let's start over", on_thinking=lambda *_: fired.append(1))
     check("the conversation reset does not (it answers at once)", fired == [], str(fired))
     b2 = make_brain(); b2.backend = "claude"; b2._client = None
     fired = []
-    b2.respond("anything", on_thinking=lambda: fired.append(1))
+    b2.respond("anything", on_thinking=lambda *_: fired.append(1))
     check("nor the no-brain apology", fired == [], str(fired))
     b3 = make_brain(); b3.backend = "auto"
     b3._client = FakeClient(boom=True); b3._local = fake_local(True)
     fired = []
-    b3.respond("anything", on_thinking=lambda: fired.append(1))
+    b3.respond("anything", on_thinking=lambda *_: fired.append(1))
     check("a fallback turn fires it once, not once per backend", fired == [1], str(fired))
 
     print()
