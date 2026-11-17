@@ -245,9 +245,13 @@ The next question inside `CLOUD_RETRY_SECS` (60 s) goes straight to local
 (0.3 s). Real replies, web search included, never go >1 s between stream
 events, so the 8 s read timeout has ~8x headroom. Test:
 `tools/test_cloud_timeouts.py`.
-- [ ] Optional: a background probe of api.anthropic.com (every ~15 s) would
-      let even the *first* question in an outage go local at once, instead of
-      paying 2.5-8 s. Not built.
+- [x] Background internet check (`inmoov/netwatch.py`, 2026-11-17): a TLS
+      handshake with api.anthropic.com every 20 s (5 s while down); two
+      failures in a row mark the cloud down and questions go local at once,
+      announced once per outage. Shown as `net` on /api/brain and
+      `cloud_down` in field-test health rows. Test: `tools/test_netwatch.py`.
+      An outage that starts between checks still costs one question the
+      2.5-8 s timeout.
 - [ ] The 8 s case gets one filler then silence; a second "still thinking"
       line at ~4 s would cover it.
 

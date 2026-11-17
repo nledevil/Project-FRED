@@ -35,7 +35,7 @@ import time
 from . import commands, face_id, fillers, sysinfo
 from .local_brain import (DEFAULT_HOST as LOCAL_HOST, DEFAULT_MODEL as LOCAL_MODEL,
                           LocalClient)
-from . import local_ov
+from . import local_ov, netwatch
 
 try:
     import anthropic
@@ -452,6 +452,13 @@ class Brain:
             LocalClient(host=local_host or LOCAL_HOST, model=local_model or LOCAL_MODEL),
             local_ov_model, local_ov_device)
         self._cloud_failed_at = 0.0      # monotonic; 0 = cloud not known-bad
+        # Watches the cloud in the background so the first question of an
+        # outage goes local at once instead of waiting out the client's
+        # timeouts (netwatch.py). Started by start_net_watch() at boot, not
+        # here, so constructing a Brain (tests, benches) touches no network.
+        self.net = netwatch.NetWatch(on_change=self._on_net_change)
+        # "My internet brain is out of reach" said for this outage already.
+        self._outage_announced = False
         # Rolling conversation memory: the last few *final* user/assistant text
         # pairs (never the intermediate tool_use/tool_result blocks), replayed
         # into each Claude turn so FRED can follow "he/it/that" back-references.
@@ -703,6 +710,7 @@ class Brain:
                 "local_host": self._local.host, "local_models": self._local.models(),
                 "local_engine": getattr(self._local, "engine", "ollama"),
                 "local_error": getattr(self._local, "load_error", None),
+                "net": self.net.status(),
                 "active": self._pick_backend(),
                 # Vision: the switch, and whether a look would actually work.
                 # Separate on purpose — "on but no camera" and "camera but
@@ -777,6 +785,19 @@ class Brain:
             return commands.CLAUDE_TOOLS
         return commands.CLAUDE_TOOLS + [commands.web_search_tool(self._web_location)]
 
+    def start_net_watch(self) -> None:
+        """Begin watching the cloud (auto only matters, but it is cheap and
+        the panel shows it either way). No API key, nothing to watch."""
+        if self._client is not None:
+            self.net.start()
+
+    def _on_net_change(self, down: bool) -> None:
+        if not down:
+            # Back: try the cloud on the very next question, and announce the
+            # next outage when it comes.
+            self._cloud_failed_at = 0.0
+            self._outage_announced = False
+
     def _pick_backend(self) -> str:
         """Which backend a question would actually go to right now."""
         if self.backend == "claude":
@@ -786,7 +807,7 @@ class Brain:
         # auto: prefer Claude, unless it just failed us or isn't configured.
         cloud_sulking = (self._cloud_failed_at
                          and time.monotonic() - self._cloud_failed_at < CLOUD_RETRY_SECS)
-        if self._client is not None and not cloud_sulking:
+        if self._client is not None and not cloud_sulking and not self.net.down:
             return "claude"
         if self._local.available():
             return "local"
@@ -946,8 +967,9 @@ class Brain:
                 # _ask_llm), so the retry that fails after the sulk expires is
                 # the same outage and stays quiet; the first failure after a
                 # success is a new one and is announced again.
-                fresh = not self._cloud_failed_at
+                fresh = not self._cloud_failed_at and not self._outage_announced
                 self._cloud_failed_at = time.monotonic()
+                self._outage_announced = True
                 self.turn_info["fell_back"] = True
                 if fresh:
                     emit(CLOUD_LOST_LINE)
@@ -957,7 +979,19 @@ class Brain:
                     result["announced"] = True
                 return result
             return result
-        return self._ask_llm(text, emit, "local")
+        # Auto, with the watcher already sure the cloud is gone: straight to the
+        # local model, and say why once per outage, as the fallback path does.
+        announce = (self.backend == "auto" and self._client is not None
+                    and self.net.down and not self._outage_announced)
+        if announce:
+            self._outage_announced = True
+            self.turn_info["net_down"] = True
+            emit(CLOUD_LOST_LINE)
+        result = self._ask_llm(text, emit, "local")
+        if announce:
+            result["reply"] = f"{CLOUD_LOST_LINE} {result.get('reply', '')}".strip()
+            result["announced"] = True
+        return result
 
     def _count_usage(self, which: str, model: str, resp) -> None:
         """Add one model call's tokens to turn_info (for fieldlog). Never raises."""
@@ -1170,6 +1204,7 @@ class Brain:
                     emit(REFUSAL_LINE)
                 if which == "claude":
                     self._cloud_failed_at = 0.0
+                    self._outage_announced = False
                 return {"reply": " ".join(said).strip() or REFUSAL_LINE,
                         "source": which, "actions": actions,
                         "refused": refused or "unknown"}
@@ -1192,6 +1227,7 @@ class Brain:
                 # The cloud answered: any outage is over, and the next failure
                 # is a new one worth announcing (respond's fallback branch).
                 self._cloud_failed_at = 0.0
+                self._outage_announced = False
             return {"reply": reply, "source": which, "actions": actions}
         except Exception as exc:  # noqa: BLE001 - network/API hiccup shouldn't crash the loop
             # Don't apologise out loud yet: in auto, respond() may still retry

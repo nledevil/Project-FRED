@@ -378,6 +378,7 @@ def _field_health() -> dict:
         b = _assistant.brain.status()
         out["brain"] = {k: b.get(k) for k in ("backend", "active", "claude_model",
                                               "local_model") if k in b}
+        out["cloud_down"] = (b.get("net") or {}).get("down")
     except Exception:  # noqa: BLE001
         out["brain"] = None
     try:
@@ -2548,6 +2549,8 @@ if __name__ == "__main__":
     if _assistant.brain.backend in ("auto", "local"):
         threading.Thread(target=_assistant.brain.warm_local,
                          name="local-warm", daemon=True).start()
+    # Notice a dead venue uplink before a child's question does (netwatch.py).
+    _assistant.brain.start_net_watch()
     # Before the chime, not after: the chime is the first thing anyone hears, so
     # a level restored afterwards would be one clip too late every single boot.
     # Absent = leave the card alone. Nobody has set a level here, and stamping a
