@@ -85,8 +85,9 @@ def main() -> int:
     for family in ("claude-opus-4", "claude-opus-5", "claude-sonnet-5",
                    "claude-fable-5"):
         check(f"{family} carries effort", family in _EFFORT_MODELS)
-    check("haiku stays out deliberately — it is the default and takes none",
-          not any(m.startswith("claude-haiku") for m in _EFFORT_MODELS))
+    check("haiku 4.5 stays out — it 400s on effort",
+          not "claude-haiku-4-5-20251001".startswith(_EFFORT_MODELS))
+    check("haiku 5.5 carries effort", "claude-haiku-5-5".startswith(_EFFORT_MODELS))
 
     print("the identity page names the model that is answering")
     def brain_stub(active):

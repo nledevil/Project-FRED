@@ -1378,6 +1378,9 @@ def web_search_tool(location: dict | None = None) -> dict:
     ``_20260209`` filters results through code execution first, which needs
     programmatic tool calling; FRED runs Haiku 4.5, which does not have it, and
     the newer version answers a request from a model without it with a 400.
+    Haiku 5.5 is not on the newer version's model list either (checked
+    2026-11-14), and the basic version measured fine on it
+    (tools/bench_claude_models.py), so both Haikus share this one.
 
     `location` narrows results for questions that name no place ("what's the
     weather?"). It is approximate by design — city and region, never a fix.

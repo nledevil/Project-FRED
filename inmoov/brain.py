@@ -75,7 +75,51 @@ LOOK_MIN_SECS = 12.0
 # missing from this tuple while opus-4 was in it — so a swap to the newer Opus
 # would have silently stopped sending effort, with nothing failing anywhere.
 _EFFORT_MODELS = ("claude-opus-4", "claude-opus-5", "claude-sonnet-5",
-                  "claude-fable-5")
+                  "claude-fable-5", "claude-haiku-5")
+
+# The reply cap. Spoken length is held by the prompt ("under 30 words"); this
+# is the backstop, sized for one or two sentences plus a tool call.
+MAX_TOKENS = 400
+
+# Claude Haiku 5.5 thinks by default (adaptive), where Haiku 4.5 only thought
+# when asked. Measured 2026-11-14 with tools/bench_claude_models.py on FRED's
+# own prompt and tools (11 questions x 3): thinking off at low effort got
+# 62/63 turns right and never ran out of tokens. Adaptive thinking was no more
+# accurate, slower to the first word (2.9 s vs 2.3 s p50), and on a web-search
+# turn its thinking plus the search results overran max_tokens=400 — at the
+# default (medium) effort that left FRED with nothing to say, 3 times out of
+# 3. "disabled" is only accepted at effort high or below; effort here is
+# "low". Families not listed here send no thinking field at all, which is
+# what Haiku 4.5 always got.
+_THINKING = {"claude-haiku-5": {"type": "disabled"}}
+
+
+def claude_options(model: str) -> dict:
+    """The model-dependent part of a Claude request: max_tokens, effort, thinking.
+
+    One place, so the bench (tools/bench_claude_models.py) measures the exact
+    request FRED sends, and so flipping voice.model between Haiku 4.5 and 5.5
+    needs no code change: 4.5 gets neither effort nor thinking (it 400s on
+    effort), 5.5 gets both. Never sends temperature/top_p/top_k or a prefill —
+    both are 400s on the newer models.
+    """
+    opts: dict = {"max_tokens": MAX_TOKENS}
+    if model.startswith(_EFFORT_MODELS):
+        opts["output_config"] = {"effort": "low"}  # snappy — spoken
+    for family, thinking in _THINKING.items():
+        if model.startswith(family):
+            opts["thinking"] = dict(thinking)
+            break
+    return opts
+
+
+# A safety classifier on the newer models (Haiku 5.5 onward) can decline a turn:
+# HTTP 200, stop_reason "refusal", and no server-side fallback for Haiku. It is
+# not an outage, so it must not trip the cloud->local fallback — handing a
+# declined question to the small local model would be the wrong way round —
+# and "I'm having trouble reaching my brain" would be a lie. A short, kind
+# line instead, in the same voice as his other "I can't" answers.
+REFUSAL_LINE = "That's not something I can help with. Ask me something else?"
 
 # A sentence ends at .!?… possibly followed by a closing quote/bracket, then
 # whitespace. Requiring the trailing whitespace keeps "3.5" and "8 p.m." intact.
@@ -945,8 +989,9 @@ class Brain:
             # model takes them one at a time it runs out before it can speak —
             # so the person sees the first move and hears nothing about the
             # rest. Only multi-step requests ever get near this.
+            refused = None                           # stop_details.category, or ""
             for _ in range(8):                       # bounded tool loop
-                kwargs = dict(model=model, max_tokens=400, system=system,
+                kwargs = dict(model=model, max_tokens=MAX_TOKENS, system=system,
                               messages=messages, tools=tools)
                 if which == "claude":
                     # Cache the tools+system prefix. Render order is
@@ -964,8 +1009,8 @@ class Brain:
                     # block form and the breakpoint go on this path alone.
                     kwargs["system"] = [{"type": "text", "text": system,
                                          "cache_control": {"type": "ephemeral"}}]
-                    if model.startswith(_EFFORT_MODELS):
-                        kwargs["output_config"] = {"effort": "low"}  # snappy — spoken
+                    # max_tokens, effort and thinking, per model family.
+                    kwargs.update(claude_options(model))
                 splitter = _SentenceSplitter(ship)
                 # Stream so the first sentence reaches the speaker while the rest
                 # is still being written. Text blocks arrive before tool_use ones,
@@ -979,6 +1024,12 @@ class Brain:
                     # needs whitespace after the full stop, so without this the
                     # two sentences are spoken as one long run-on. A block that
                     # ends is a sentence that ended; say so.
+                    #
+                    # Only text is ever spoken. A model that thinks (Haiku 5.5
+                    # with thinking on) streams "thinking"/"signature" events and
+                    # thinking blocks; none of them match below, so they never
+                    # reach the splitter. They stay in resp.content, which the
+                    # tool loop hands back unmodified — the API requires that.
                     for event in stream:
                         if event.type == "text":
                             splitter.feed(event.text)
@@ -1026,6 +1077,18 @@ class Brain:
                         results.append({"type": "tool_result",
                                         "tool_use_id": block.id, "content": out})
                 messages.append({"role": "user", "content": results})
+            if refused is not None:
+                # Not remembered: replaying a declined exchange into the next
+                # turn would only invite the same decline. And the cloud is
+                # fine — it answered — so any outage flag is cleared as on a
+                # normal reply, and auto does not drop to the local model.
+                if not said:
+                    emit(REFUSAL_LINE)
+                if which == "claude":
+                    self._cloud_failed_at = 0.0
+                return {"reply": " ".join(said).strip() or REFUSAL_LINE,
+                        "source": which, "actions": actions,
+                        "refused": refused or "unknown"}
             reply = " ".join(said).strip()
             if reply:
                 # Only genuine spoken answers go into memory — not the "Done." /
