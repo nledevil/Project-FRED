@@ -114,6 +114,166 @@ Secondary priority: after everything above is done.
     means stopping `fred-panel` first, because it holds the serial port. The
     right board was flashed new on 2026-11-07 (MicroPython v1.29.0).
 
+## Model refresh (2026-11-14)
+
+Four upgrades benched against what FRED ran, same test sets before and after.
+Three are live since the 16:03 restart; the brain model waits on Ryan.
+
+**Local brain was answering from a cut-off prompt — fixed.** The local prompt
+grew to ~4,200 tokens; Ollama's default context is 4,096 and past it Ollama
+silently keeps the last 2,050 (journal: `truncating input prompt`). Live result:
+"what's your name" → `tell_joke`, tool JSON read aloud, 2.7 s to first word.
+`local_brain._NUM_CTX = 8192` now goes on every request; Ollama upgraded
+0.32.7 → 0.40.16 (still Vulkan). Old install in `/usr/local/ollama-0.32.7`;
+roll back with `sudo ~/fred/ollama_swap.sh 0.32.7`. Known 0.40.x Arc crash
+(#19158) hits vision models only.
+
+| local (9 graded questions) | first word p50 | answer p50 | tools ok |
+|---|---|---|---|
+| qwen2.5:3b as it was (0.32.7, ctx 4096) | 2.74 s | 3.10 s | 2/9 |
+| **qwen2.5:3b now (0.40.16, ctx 8192)** | 0.4 s | 1.0 s | 8/9 |
+| qwen3.5:2b / 4b, think off | 0.95 / 2.6 s | 2.2 / 4.0 s | invents `dance`; 4b *drove the cart* for "wave" |
+
+The 3B stays. `local_brain.think_for()` sends `think:false` to any model whose
+/api/show lists "thinking". `tools/bench_local_models.py` grades every reply.
+
+**Speech: Parakeet replaces Whisper** (`voice.transcriber = "parakeet"`,
+"whisper" flips back). Parakeet TDT 0.6B v2, FluidInference OpenVINO export,
+encoder on the NPU, rest on CPU; 15 s window. `bench_transcribers.py --n 40 --seed 7`:
+
+| engine | hall clean | 10 dB | 5 dB | fred clean | fred 5 dB | wait |
+|---|---|---|---|---|---|---|
+| whisper small.en NPU (was) | 8.5% | 16.7% | 30.2% | 4.1% | 30.8% | 0.12 s |
+| **parakeet v2 NPU** | 4.1% | 10.8% | 24.3% | 3.2% | 29.1% | 0.07 s |
+
+Cold compile 25 s at boot (cached in models/.ov-cache). The ready line still
+says "[Transcriber] whisper parakeet-…" — cosmetic.
+
+**Wake word: a trained "Fred" is opt-in** (`voice.wake_engine = "oww"`, default
+"vosk"). Why Vosk false-wakes: its partial is the whole sentence so far, so a
+stray "fred" persists past NAME_MIN_PARTIALS and arms the sentence — invisible
+to wakestats. `tools/bench_wake.py` replays the live gate on files (synthetic):
+
+| detector | miss clean | miss 5 dB | false wake, word-alikes | false wakes/h, read speech |
+|---|---|---|---|---|
+| vosk (live) | 0.5% | 10.5% | 37.7% | 130 |
+| oww @0.999 + sentence check | 0.0% | 28.5% | 6.3% | 22 |
+
+Model `models/wakeword/fred.npz`, trained by `tools/train_wake_fred.py` on piper
+libritts_r voices. No real "Fred" recordings exist yet.
+- [ ] Turn on `voice.capture` at an event, re-bench and retrain on real clips.
+- [ ] By ear: say "my friend told me" near him with each engine.
+
+**Painter: FLUX.2 klein 4B** (Apache 2.0) on stable-diffusion.cpp HEAD in
+`~/fred/sdcpp/sd-new/` (old build untouched). New `images.sd_llm` (sd-cli
+`--llm`, Qwen3-4B); clip_l/t5xxl empty for it. `install_sdcpp.sh --model klein|zimage`.
+
+| painter, 512 px, 16 pictures | warm | weights | innocent pictures refused |
+|---|---|---|---|
+| FLUX.1-schnell + T5 (was) | 21 s | 11.7 GB | 3 (puppies, cats) |
+| **FLUX.2 klein 4B q4_0** | 7.5 s | 4.9 GB | 0 |
+| Z-Image Turbo q4_k (8 steps) | 15 s | 6.2 GB | 1 |
+
+klein counts people right; FLUX.1 gave two of "three children" and a picnic of
+adults with wine. `images.wait_s` 10 so most pictures land in the reply.
+Trap: NudeNet scores puppies/cats 0.26–0.34 "exposed"; limits left alone (the
+hunk scored 0.39–0.67). Watch `refused/` for animals.
+- [ ] Replace `stable-diffusion.cpp/` with `sd-new/`, then sd_bin back to default.
+- [ ] Delete `z_image_turbo-q4_k.gguf` (3.9 GB) if Z-Image is not wanted.
+
+**Claude brain: Haiku 5.5 is ready, not switched.** `brain.claude_options()`
+sends Haiku 5.5 effort low + thinking off (thinking on emptied web-search
+replies against the 400-token cap); refusals say REFUSAL_LINE and are not
+remembered. `tools/bench_claude_models.py`, 11 questions × 3, quiet network:
+
+| model | first sentence p50 | total p50 | tools ok | $/turn |
+|---|---|---|---|---|
+| haiku 4.5 (live) | 0.60 s | 1.30 s | 27/33 | 0.0043 |
+| haiku 5.5 | 1.42 s | 1.55 s | 33/33 | 0.0013 |
+
+4.5's misses move him unasked (nods at "how hot is your processor", runs a
+health check for "how are you"). To switch: `voice.model = "claude-haiku-5-5"`.
+- [ ] Ryan: decide speed (4.5) vs right tool calls and cost (5.5).
+
+## Local brain on OpenVINO (live 2026-11-17)
+
+The offline brain is now **Qwen3-4B-Instruct-2507 on OpenVINO GenAI, in-process
+on the Arc GPU** (`inmoov/local_ov.py`, `brain.local_engine = "openvino"`).
+Claude is still first; this is what answers when the WiFi goes. Ollama +
+qwen2.5:3b stay behind it as the fallback (missing model or failed load →
+everything goes to Ollama; the reason shows as `local_error` on /api/brain).
+
+Benched 2026-11-16 with `tools/bench_local_models.py` (FRED's real 4.6k-token
+prompt, 24 tools, nine event questions):
+
+| model / engine | right | first word | tool call | tok/s | cold |
+|---|---|---|---|---|---|
+| qwen2.5:3b, Ollama (was) | 8/9 | 0.27 s | ~1.0 s | 25 | 9 s |
+| Qwen3-4B-Instruct-2507, Ollama | 9/9 | 0.35 s | ~1.4 s | 18 | 13 s |
+| **Qwen3-4B-Instruct-2507, OpenVINO GPU** | **9/9** | **0.20 s** | **~0.65 s** | **36** | **2.2 s** |
+| Qwen3 30B-A3B, Ollama | 8/9 | 1.23 s | | 19 | 49 s (18 GB; volunteered his IP) |
+| gpt-oss 20B / granite4 tiny-h, micro / phi4-mini / llama3.2:3b | ≤7/9 or 9 s+ | | | | |
+| Nemotron 30B on llama-modchip (CPU) | — | minutes cold | | 6 | claimed 27 tok/s, measured 6 |
+
+- Model: `~/fred/ov-llm/Qwen3-4B-Instruct-2507-int4-ov`, converted from Qwen's
+  own release: `optimum-cli export openvino --task text-generation-with-past
+  --weight-format int4 --sym --group-size 128 --ratio 1.0` in the separate
+  venv `~/fred/ov-convert/venv` (its torchvision must come from the PyTorch CPU
+  index, or export dies on `torchvision::nms`). Source weights in
+  `~/fred/ov-convert/src` (13 GB) can go.
+- Tests: `tools/test_local_ov.py` (`--live` loads it on the GPU, no sound).
+- Ollama keeps its models on the 98 GB root disk; at 93% the self-test warns.
+  The losers were removed 2026-11-17.
+- [ ] Listen to him offline for a few days before 12/9: Admin → brain
+      backend "local", ask the event questions, then back to "auto".
+- [ ] Watch for GPU contention with FLUX painting (both on the Arc).
+- [ ] Our own OpenVINO conversion of qwen2.5-3b never stops generating
+      (runs past end of turn) — unexplained, unneeded.
+
+## Field test at the 2026-12-09 STEM event
+
+Field-test mode (built 2026-11-16) records every turn in detail so the event
+becomes a fix list. Admin page → **Field test**; the chat tab then shows 👍 👎 📝.
+Rows go to `logs/fieldtest/<date>.jsonl` (git-ignored): heard text from both
+speech engines, route, filler kind and line, timings (model → filler → first
+sentence → first word), model + tokens, interruptions with their reason
+(barge / walked_away / new_turn / stop_button), refusals, errors, cloud
+fallbacks; plus a health sample a minute (chip temp, WiFi dBm, internet,
+both Pis, memory) and the operator's flags and notes. Same privacy line as
+heard.jsonl: only what he was addressed with. Audio is a separate switch.
+Report: `venv/bin/python tools/fieldtest_report.py --date 2026-12-09`
+(or point it at the ⬇ bundle zip). Tests: tools/test_fieldlog.py.
+
+Day of:
+- [ ] Ryan: decide on audio capture (WAVs of children's voices) — only with the
+      school's OK / a sign. The turn log alone answers most questions.
+- [ ] Before doors: Event mode on, Field test on, a 📝 note with the room and setup
+      ("gym, ~200 kids, robot on stage left, hotspot uplink").
+- [ ] During: 👎 every awkward/wrong answer with a 3-word why; 📝 when the room
+      changes (loud, WiFi down, a class arrives).
+- [ ] After: Field test off, ⬇ Download bundle, run the report, turn the fix
+      list into TODO items.
+
+## Smart fillers (2026-11-16)
+
+"Hmm, let me think." used to play before *every* model turn, at once — so
+"how are you?" got deep thought followed by an instant answer. Now
+`inmoov/fillers.py` picks the line from the question: lookup → "Let me check." /
+"Checking.", camera → "Let me look.", his own health → "Let me check.", picture
+→ "Ooh, let me get my paints.", why/how/maths → "Hmm, let me think.", and
+chit-chat → a short "Umm..." only after 0.7 s of silence (so a fast Claude
+answer has no filler at all). On the local model chit-chat fills at once.
+If Claude starts a web search or a camera look before saying anything, the
+filler is upgraded ("Umm... let me check."). If he already said a filler, the
+model's own "Let me check the weather for you." is dropped. Lines rotate, never
+the same twice running. `voice.smart_fillers: false` restores the old fixed line.
+Tests: tools/test_fillers.py (32 classified questions + timing/upgrade/dedupe).
+
+- [ ] Ryan: hear it — "how are you", "why is the sky blue", "what's the weather",
+      "what do you see". Does "Umm..." sound right in the piper voice (0.24 s)?
+- [ ] Tune CHAT_DELAY (0.7 s) if chit-chat still feels too quiet or too eager.
+- [ ] Grow the rules from the heard log: rows where the filler kind was wrong.
+
 ## Testing: narrative scripts, no pytest (recorded 2026-09-09)
 
 Settled, so it stops being re-litigated. The tests are standalone scripts in
