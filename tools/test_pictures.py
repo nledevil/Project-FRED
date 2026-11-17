@@ -356,6 +356,16 @@ def main() -> int:
               and cmd[cmd.index("--sampling-method") + 1] == "euler"
               and cmd[cmd.index("--steps") + 1] == "4" and "--taesd" not in cmd, " ".join(cmd))
         check("...and it names the model", split.model_name() == "flux")
+        check("...and no --llm for FLUX.1", "--llm" not in cmd, " ".join(cmd))
+        llm = images.ImageMaker({"sd_bin": "/x/sd", "sd_diffusion_model": "/m/klein.gguf",
+                                 "sd_vae": "/m/flux2-vae", "sd_clip_l": "", "sd_t5xxl": "",
+                                 "sd_llm": "/m/qwen3.gguf"},
+                                pictures_dir=Path(td))
+        cmd = llm._local_command("a dragon", Path("/o.png"))
+        check("an LLM-encoder set (FLUX.2 klein, Z-Image): --llm, and no CLIP-L or T5",
+              cmd[cmd.index("--llm") + 1] == "/m/qwen3.gguf"
+              and cmd[cmd.index("--vae") + 1] == "/m/flux2-vae"
+              and "--t5xxl" not in cmd and "--clip_l" not in cmd, " ".join(cmd))
         single = images.ImageMaker({"sd_bin": "/x/sd", "sd_diffusion_model": "",
                                     "sd_model": "/m/turbo.gguf", "steps": 2},
                                    pictures_dir=Path(td))

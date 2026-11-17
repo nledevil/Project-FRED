@@ -317,6 +317,10 @@ DEFAULT_SETTINGS = {
         "sd_vae": "~/fred/sdcpp/models/ae.safetensors",
         "sd_clip_l": "~/fred/sdcpp/models/clip_l.safetensors",
         "sd_t5xxl": "~/fred/sdcpp/models/t5xxl-q8_0.gguf",
+        # A language-model text encoder (sd-cli --llm) for FLUX.2 klein and
+        # Z-Image (Qwen3-4B gguf); "" for FLUX.1. With it, clip_l/t5xxl are "".
+        # klein 4B q4_0 paints in ~7.5 s vs FLUX.1's ~21 s (2026-11-14, TODO.md).
+        "sd_llm": "",
         "sd_taesd": "",               # tiny decoder, must match the family; "" = the real VAE
         "steps": 4,                   # distilled models: 1-4; more is slower, not better
         "sampler": "",                # "" = euler for a split (flow) model, euler_a for SD

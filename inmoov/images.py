@@ -65,7 +65,8 @@ SDCPP = "~/fred/sdcpp"
 DEFAULT_SD_BIN = f"{SDCPP}/stable-diffusion.cpp/build-vulkan/bin/sd-cli"
 CPU_SD_BIN = f"{SDCPP}/stable-diffusion.cpp/build/bin/sd-cli"
 # The weights. A model is either one file (``sd_model``: sd-turbo, sdxl-turbo)
-# or a split set (``sd_diffusion_model`` plus its text encoders and VAE: FLUX);
+# or a split set (``sd_diffusion_model`` plus its text encoders and VAE: FLUX,
+# FLUX.2 klein, Z-Image);
 # when both are set the split set wins. Defaults are the FLUX.1-schnell set
 # tools/install_sdcpp.sh fetches; the settings comments carry the others.
 DEFAULT_SD_MODEL = ""
@@ -73,6 +74,12 @@ DEFAULT_SD_DIFFUSION = f"{SDCPP}/models/flux1-schnell-q4_k_s.gguf"
 DEFAULT_SD_VAE = f"{SDCPP}/models/ae.safetensors"
 DEFAULT_SD_CLIP_L = f"{SDCPP}/models/clip_l.safetensors"
 DEFAULT_SD_T5XXL = f"{SDCPP}/models/t5xxl-q8_0.gguf"
+# A language model as the text encoder (``sd_llm``, sd-cli --llm): the newer
+# families read the prompt with one — Qwen3-4B for FLUX.2 klein 4B and for
+# Z-Image Turbo. Empty for FLUX.1, which reads it with CLIP-L and T5. A split
+# set takes whichever encoders are set; set the ones the model does not use to
+# "" (a FLUX.2 set with T5 still configured would load T5 for nothing).
+DEFAULT_SD_LLM = ""
 # The tiny autoencoder: a fast, slightly soft decode. Worth it on the cores
 # (10 s -> 1 s for SD); on the iGPU the real VAE is quick enough, so the
 # default is none. Used when set and present; it must match the model family
@@ -399,7 +406,8 @@ class ImageMaker:
             cmd += ["--diffusion-model", str(split)]
             for flag, key, default in (("--vae", "sd_vae", DEFAULT_SD_VAE),
                                        ("--clip_l", "sd_clip_l", DEFAULT_SD_CLIP_L),
-                                       ("--t5xxl", "sd_t5xxl", DEFAULT_SD_T5XXL)):
+                                       ("--t5xxl", "sd_t5xxl", DEFAULT_SD_T5XXL),
+                                       ("--llm", "sd_llm", DEFAULT_SD_LLM)):
                 p = self._optional_path(key, default)
                 if p is not None:
                     cmd += [flag, str(p)]

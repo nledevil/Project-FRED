@@ -4,6 +4,7 @@
 #
 #   tools/install_sdcpp.sh                # build + fetch the default weights (FLUX), idempotent
 #   tools/install_sdcpp.sh --model sdxl   # ...or sdxl-turbo / sd-turbo instead (or as well)
+#   tools/install_sdcpp.sh --model klein  # ...or FLUX.2 klein 4B / Z-Image Turbo (--model zimage)
 #   tools/install_sdcpp.sh --try          # ...and paint one picture to time it
 #
 # Lands where inmoov/settings.py's images.sd_* point by default: ~/fred/sdcpp/.
@@ -17,9 +18,13 @@
 # vulkaninfo sees no GPU. The brain uses build-vulkan/ when it exists and
 # falls back to build/ (inmoov/images.py, sd_bin).
 #
-# Three weight sets, all distilled (few steps, no guidance pass):
+# Five weight sets, all distilled (few steps, no guidance pass):
 #   flux  FLUX.1-schnell q4_k_s (6.8 GB) + T5-XXL q8 (5 GB) + CLIP-L + the VAE.
 #         The one that draws people with the right number of arms. Default.
+#   klein FLUX.2 klein 4B q4_0 (2.5 GB) + Qwen3-4B q4_k_m as the text encoder
+#         (2.5 GB, images.sd_llm) + the FLUX.2 VAE. Apache 2.0, 4 steps.
+#   zimage Z-Image Turbo q4_k (3.9 GB) + the same Qwen3-4B + the FLUX.1 VAE
+#         (ae). 8 steps. The two share the encoder, so both cost 8.8 GB.
 #   sdxl  sdxl-turbo fp16 (6.9 GB) + its tiny decoder. Middle ground.
 #   sd    sd-turbo q8 (2 GB) + its tiny decoder. Fast, and painted three-armed
 #         children with two faces — kept for a slower machine, not for him.
@@ -127,6 +132,32 @@ case "$WANT" in
           taef1.safetensors "tiny FLUX decoder (~10 MB, optional: images.sd_taesd)" \
           47a6c2bff850da04b267cab70fe3553fef57255eb9a8e76852baa0a87850e54d
     ;;
+  klein)
+    # Both newer families read the prompt with Qwen3-4B (the base model, not
+    # an Instruct/Thinking 2507 finetune: ComfyUI ships one qwen_3_4b for both).
+    fetch "$HF/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf" \
+          qwen3-4b-q4_k_m.gguf "Qwen3-4B text encoder q4_k_m (~2.5 GB)" \
+          f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a
+    fetch "$HF/leejet/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_0.gguf" \
+          flux-2-klein-4b-q4_0.gguf "FLUX.2 klein 4B q4_0 (~2.5 GB)" \
+          d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4
+    fetch "$HF/Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors" \
+          flux2-vae.safetensors "FLUX.2 VAE (~340 MB)" \
+          868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3
+    ;;
+  zimage)
+    # Both newer families read the prompt with Qwen3-4B (the base model, not
+    # an Instruct/Thinking 2507 finetune: ComfyUI ships one qwen_3_4b for both).
+    fetch "$HF/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf" \
+          qwen3-4b-q4_k_m.gguf "Qwen3-4B text encoder q4_k_m (~2.5 GB)" \
+          f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a
+    fetch "$HF/leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q4_K.gguf" \
+          z_image_turbo-q4_k.gguf "Z-Image Turbo q4_k (~3.9 GB)" \
+          14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd
+    fetch "$HF/Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/main/split_files/vae/ae.safetensors" \
+          ae.safetensors "FLUX VAE (~335 MB)" \
+          afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38
+    ;;
   sdxl)
     fetch "$HF/stabilityai/sdxl-turbo/resolve/main/sd_xl_turbo_1.0_fp16.safetensors" \
           sd_xl_turbo_1.0_fp16.safetensors "sdxl-turbo fp16 (~6.9 GB)" \
@@ -143,7 +174,7 @@ case "$WANT" in
           taesd.safetensors "tiny SD decoder (~10 MB)" \
           db169d69145ec4ff064e49d99c95fa05d3eb04ee453de35824a6d0f325513549
     ;;
-  *) echo "unknown --model $WANT (flux, sdxl, sd)" >&2; exit 2 ;;
+  *) echo "unknown --model $WANT (flux, klein, zimage, sdxl, sd)" >&2; exit 2 ;;
 esac
 
 # ---- the picture check -------------------------------------------------------
@@ -167,6 +198,10 @@ if [ "$TRY" = 1 ]; then
     flux) W=(--diffusion-model "$MODELS/flux1-schnell-q4_k_s.gguf" --vae "$MODELS/ae.safetensors"
              --clip_l "$MODELS/clip_l.safetensors" --t5xxl "$MODELS/t5xxl-q8_0.gguf"
              --steps 4 --sampling-method euler) ;;
+    klein) W=(--diffusion-model "$MODELS/flux-2-klein-4b-q4_0.gguf" --vae "$MODELS/flux2-vae.safetensors"
+             --llm "$MODELS/qwen3-4b-q4_k_m.gguf" --steps 4 --sampling-method euler) ;;
+    zimage) W=(--diffusion-model "$MODELS/z_image_turbo-q4_k.gguf" --vae "$MODELS/ae.safetensors"
+             --llm "$MODELS/qwen3-4b-q4_k_m.gguf" --steps 8 --sampling-method euler) ;;
     sdxl) W=(--model "$MODELS/sd_xl_turbo_1.0_fp16.safetensors" --taesd "$MODELS/taesdxl.safetensors"
              --steps 2 --sampling-method euler_a) ;;
     sd)   W=(--model "$MODELS/sd_turbo-f16-q8_0.gguf" --taesd "$MODELS/taesd.safetensors"
