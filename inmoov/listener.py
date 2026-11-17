@@ -117,6 +117,19 @@ BARGE_NEEDS_WAKE_WORD = True
 # can't take a grammar, _run falls back to watching the ordinary recogniser and
 # says so once.
 BARGE_GRAMMAR = json.dumps(sorted(WAKE_WORDS) + ["[unk]"])
+# Which detector decides he was named (the barge-in trigger and the
+# name_seen latch). "vosk" is the grammar recogniser above. "oww" is a
+# trained openWakeWord model of "Fred" (inmoov/wakeword.py, built by
+# tools/train_wake_fred.py, measured by tools/bench_wake.py): the grammar
+# detector, forced to choose between his name and [unk], holds "fred" through
+# "my friend told me" and "i'm afraid not" long enough to fire, and a fired
+# detector arms the sentence as a command whether or not it names him. The
+# sentence path (_strip_wake on the transcript) is the same for both.
+DEFAULT_WAKE_ENGINE = "vosk"
+# After the openWakeWord detector fires, it may not fire again for this long:
+# its score stays high for a few frames after the name, and the latch is
+# cleared at every sentence end.
+OWW_REFRACTORY = 1.0
 # Consecutive partial results that must carry his name before it counts.
 #
 # A grammar recogniser can only ever output the words it was given, so while it
@@ -197,8 +210,24 @@ class Listener:
                  device: str = "plughw:0,0", model_path: str | Path = MODEL_PATH,
                  gain: float = 1.0, barge_in: bool = True,
                  channels: int = 1, channel: int = 0, transcriber=None,
-                 quick=None, on_hearing=None):
+                 quick=None, on_hearing=None, wake_engine: str = DEFAULT_WAKE_ENGINE,
+                 wake_model: str | Path | None = None):
         self._on_command = on_command
+        self.last_hearing: dict = {}           # what each engine heard last (fieldlog)
+        # The name detector: Vosk's grammar recogniser, or an openWakeWord
+        # model (opt-in, see DEFAULT_WAKE_ENGINE). A model that will not load
+        # says so and leaves Vosk's detector in charge.
+        self._oww = None
+        self._oww_quiet_until = 0.0
+        self.wake_engine = "vosk"
+        if str(wake_engine or "vosk").lower() == "oww":
+            try:
+                from inmoov.wakeword import DEFAULT_MODEL, FredWakeWord
+                self._oww = FredWakeWord(wake_model or DEFAULT_MODEL)
+                self.wake_engine = "oww"
+            except Exception as exc:  # noqa: BLE001 - no model just means Vosk's detector
+                print(f"[Listener] openWakeWord unavailable ({type(exc).__name__}: {exc}); "
+                      "using the Vosk name detector")
         # ``quick(text)`` says whether Vosk's words are already a command the
         # robot answers offline; those skip the transcriber. ``on_hearing``
         # is told True while a sentence is with the transcriber and False
@@ -456,6 +485,7 @@ class Listener:
         tr = self._transcriber
         return {"device": self.device, "running": running, "paused": paused,
                 "capturing": capturing, "peak": peak, "silent_for": silent_for,
+                "wake_engine": self.wake_engine,
                 "transcriber": {**(tr.status() if tr else {"engine": "vosk"}),
                                 "refined": self._refined,
                                 "fallbacks": self._refine_fallbacks},
@@ -578,7 +608,8 @@ class Listener:
                     # talking" decodes as "fresh start talking" and nothing fires.
                     self._replay.append(data)
                     self._cap.feed(data)   # opt-in; a cheap return when off
-                    if not barged and self._detect_name(brec, data):
+                    if (not barged or self._oww is not None) \
+                            and self._detect_name(brec, data) and not barged:
                         barged = True
                         self._barge()
                     if self._peak >= SPEECH_FLOOR:
@@ -651,8 +682,9 @@ class Listener:
                 # before rec has finished the sentence it belongs to.
                 self._replay.append(data)
                 self._cap.feed(data)       # opt-in; a cheap return when off
-                if not name_seen:
-                    name_seen = self._detect_name(brec, data)
+                if not name_seen or self._oww is not None:
+                    # openWakeWord is a stream: it is fed every chunk, latched or not
+                    name_seen = self._detect_name(brec, data) or name_seen
                 # The full recogniser costs about ten times the detector (88% of a
                 # core against 9%, measured over the same audio), and in a quiet
                 # room every bit of that is spent on silence. It runs while there
@@ -808,8 +840,22 @@ class Listener:
         """Feed the name detector one chunk. True when it has really heard him.
 
         A *final* carrying the name is taken at once; a *partial* has to persist
-        for NAME_MIN_PARTIALS chunks, for the reason recorded there.
+        for NAME_MIN_PARTIALS chunks, for the reason recorded there. With the
+        openWakeWord engine its trained threshold decides instead.
         """
+        if self._oww is not None:
+            try:
+                score = self._oww.feed(data)
+            except Exception as exc:  # noqa: BLE001 - a broken detector must not stop the loop
+                print(f"[Listener] openWakeWord failed ({exc}); back to the Vosk detector")
+                self._oww = None
+                self.wake_engine = "vosk"
+                return False
+            now = time.monotonic()
+            if now < self._oww_quiet_until or not self._oww.fired(score):
+                return False
+            self._oww_quiet_until = now + OWW_REFRACTORY
+            return True
         if brec is None:
             return False
         if brec.AcceptWaveform(data):

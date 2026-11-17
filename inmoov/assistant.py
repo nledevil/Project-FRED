@@ -58,7 +58,8 @@ class Assistant:
                  mic_channels: int = 1, mic_channel: int = 0,
                  diagnostic=None, earcon_after: float = EARCON_AFTER,
                  earcon: bool = True, earcon_text: str = EARCON_TEXT,
-                 transcriber=None, weather=None):
+                 transcriber=None, weather=None, wake_engine: str = "vosk",
+                 smart_fillers: bool = True):
         # sensors is the SensorHub, or None on a build with no sensor node — the
         # read_sensors action degrades to saying so rather than failing. The same
         # goes for diagnostic: absent, the tools say he hasn't got it rather
@@ -88,6 +89,10 @@ class Assistant:
             # in a JSON file and should not be a chance to point the recogniser
             # anywhere on disk.
             listener_kw["model_path"] = MODELS_DIR / str(asr_model)
+        # Which detector hears his name: "vosk" (default) or "oww", the trained
+        # openWakeWord model (fewer false wakes, more misses in loud babble).
+        # See inmoov/wakeword.py and tools/bench_wake.py.
+        listener_kw["wake_engine"] = str(wake_engine or "vosk")
         # The optional Whisper second opinion on what was said after his name;
         # None means Vosk's words. See inmoov/transcriber.py.
         self._transcriber = transcriber

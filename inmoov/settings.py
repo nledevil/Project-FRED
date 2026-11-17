@@ -242,6 +242,14 @@ DEFAULT_SETTINGS = {
         "whisper_threads": 4,
         "whisper_device": "cpu",
         "whisper_ov_model": "whisper-small.en-int8-ov",
+        # "parakeet": NVIDIA Parakeet TDT 0.6B v2 through OpenVINO, encoder on
+        # the NPU — fewer errors than Whisper small.en in every bench condition
+        # and faster (2026-11-14, TODO.md). Model dir under models/.
+        "parakeet_device": "npu",
+        "parakeet_model": "parakeet-tdt-0.6b-v2-ov",
+        # Name detector: "vosk" or "oww" (trained openWakeWord "Fred",
+        # models/wakeword/fred.npz). See inmoov/wakeword.py.
+        "wake_engine": "vosk",
         # Opt-in capture of the utterances he was actually spoken to, to feed the
         # ASR-model decision that bench_asr.py is waiting on — the child-in-a-hall
         # case cannot be synthesised. OFF by default; only what passes the wake

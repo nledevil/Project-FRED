@@ -55,6 +55,17 @@ person waits. Whisper's number is both, because it runs after the sentence.
     venv/bin/python tools/bench_transcribers.py --libri DIR --engines vosk:lgraph,whisper:base.en
     venv/bin/python tools/bench_transcribers.py --libri DIR \
         --engines whisper:small.en,moonshine:base,ov:~/models/whisper-small.en-int8-ov@GPU
+    venv/bin/python tools/bench_transcribers.py --libri DIR --n 40 \
+        --engines parakeet:~/models/parakeet-tdt-0.6b-v2-ov@NPU
+
+  parakeet:<dir>[@DEVICE[+SMALL]]
+                        NVIDIA Parakeet TDT 0.6B v2 (FastConformer encoder,
+                        token-and-duration transducer), the community
+                        OpenVINO export FluidInference/parakeet-tdt-0.6b-v2-ov.
+                        The encoder runs on DEVICE; the per-step prediction
+                        net and joint on SMALL (CPU by default). Added
+                        2026-11-14: the open-ASR leaderboard's best small
+                        English model, is it better than small.en in babble?
 """
 from __future__ import annotations
 
@@ -243,6 +254,29 @@ class OpenVINOEngine:
         return " ".join(t.strip() for t in out.texts)
 
 
+class ParakeetEngine:
+    """Parakeet TDT 0.6B through OpenVINO (inmoov.transcriber.ParakeetDecoder).
+
+    spec is <dir>[@DEVICE[+SMALL]]: DEVICE runs the encoder (CPU, GPU, NPU),
+    SMALL the prediction net and joint (CPU unless given)."""
+
+    def __init__(self, spec: str):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from inmoov.transcriber import ParakeetDecoder
+        path, _, device = spec.partition("@")
+        device, _, small = (device or "CPU").partition("+")
+        self.device = device.upper()
+        self._dec = ParakeetDecoder(path or MODELS / "parakeet-tdt-0.6b-v2-ov", self.device,
+                                    small_device=small or "CPU",
+                                    cache_dir=MODELS / ".ov-cache",
+                                    threads=THREADS if self.device == "CPU" else 2)
+        self._dec(np.zeros(RATE // 2, np.float32))      # warm, like the listener
+
+    def transcribe(self, pcm: np.ndarray) -> str:
+        return self._dec(pcm)
+
+
 def make_engine(spec: str):
     kind, _, name = spec.partition(":")
     if kind == "vosk":
@@ -254,6 +288,8 @@ def make_engine(spec: str):
         return MoonshineEngine(name)
     if kind == "ov":
         return OpenVINOEngine(name)
+    if kind == "parakeet":
+        return ParakeetEngine(name)
     raise SystemExit(f"unknown engine {spec!r}")
 
 

@@ -193,6 +193,18 @@ def main() -> int:
     check("a missing model directory is an error, not a crash, and Vosk's words stay",
           not missing.ready() and "FileNotFoundError" in missing._error and missing.transcribe(b"\x00" * 32) == "",
           missing._error)
+    pk = T.make({"transcriber": "parakeet"})
+    check("parakeet is its own engine, on the NPU, from the default model under models/",
+          isinstance(pk, T.ParakeetTranscriber) and pk.device == "NPU" and pk.name == "parakeet"
+          and pk.model_dir == T.MODELS_DIR / T.DEFAULT_PARAKEET_MODEL
+          and pk.status()["engine"] == "parakeet", str(pk.model_dir))
+    pg = T.make({"transcriber": "parakeet", "parakeet_device": "gpu", "parakeet_model": "/opt/p"})
+    check("...device and model are settings", pg.device == "GPU" and str(pg.model_dir) == "/opt/p")
+    pm = T.ParakeetTranscriber(model_dir="/nonexistent", device="cpu", log=lambda *_: None)
+    pm._load()
+    check("a missing parakeet model is an error, not a crash, and Vosk's words stay",
+          not pm.ready() and "FileNotFoundError" in pm._error and pm.transcribe(b"\x00" * 32) == "",
+          pm._error)
 
     print()
     if FAILURES:

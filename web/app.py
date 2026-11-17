@@ -243,6 +243,7 @@ _assistant = Assistant(_ctrl, _status_led, _tracker, _sound,  # voice: wake word
                        sensors=_sensors,
                        brain_cfg=_settings.get("brain", {}),   # cloud/local routing
                        asr_model=_voice_cfg.get("asr_model"),
+                       wake_engine=_voice_cfg.get("wake_engine", "vosk"),
                        # Listen through his own replies so he can be interrupted.
                        barge_in=bool(_voice_cfg.get("barge_in", True)),
                        # Stop mid-reply when the visitor walks off.

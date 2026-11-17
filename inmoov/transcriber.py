@@ -58,6 +58,16 @@ it again; the count of "[RemoteServo] online" lines at boot is the check.
 
 Loading happens on a background thread at start, exactly like the local
 brain's warm-up, and until it is ready Vosk's words are used.
+
+``voice.transcriber = "parakeet"`` (2026-11-14) is a third backend on the
+same lifecycle: NVIDIA's Parakeet TDT 0.6B v2, English, from the community
+OpenVINO export FluidInference/parakeet-tdt-0.6b-v2-ov (``parakeet_model``,
+a directory under models/; ``parakeet_device`` npu by default). No GenAI
+pipeline exists for it, so ParakeetDecoder runs the four graphs and the
+token-and-duration greedy decode itself. On the same 40 test-other sentences
+and 160 of his phrases as the Whisper rows, it made fewer errors in every
+condition (hall 5 dB 24% against 30%, his phrases clean 3% against 4%) and
+answered in 0.07 s on the NPU against Whisper's 0.12 s — see TODO.md.
 """
 from __future__ import annotations
 
@@ -242,9 +252,135 @@ class OpenVINOTranscriber(_Transcriber):
         return " ".join(t.strip() for t in out.texts)
 
 
+DEFAULT_PARAKEET_MODEL = "parakeet-tdt-0.6b-v2-ov"   # under models/, or an absolute path
+DEFAULT_PARAKEET_DEVICE = "npu"
+
+
+class ParakeetDecoder:
+    """NVIDIA Parakeet TDT 0.6B (v2, English) as four OpenVINO graphs.
+
+    The FluidInference/parakeet-tdt-0.6b-v2-ov export on Hugging Face: a
+    mel front end (raw audio in, normalised 128-bin log-mel out), a
+    FastConformer encoder compiled for a fixed 1501 mel frames (15 s; the
+    NPU wants static shapes), and the transducer's two small halves — the
+    LSTM prediction net and the joint. Decoding is TDT greedy: at each
+    encoder frame the joint scores the 1024 tokens + blank *and* how many
+    frames to skip (0-4), so silence costs one call per jump, not per frame.
+
+    Only the encoder is heavy (600 M parameters); it runs on ``device``. The
+    prediction net and joint are called once per step (a couple of hundred
+    times a sentence), where an accelerator's per-call overhead would cost
+    more than the arithmetic, so they stay on ``small_device`` (CPU).
+
+    Shared by tools/bench_transcribers.py and ParakeetTranscriber.
+    """
+
+    FRAMES = 1501            # the encoder's fixed mel length: 15 s at 10 ms
+    BLANK = 1024
+    DURATIONS = (0, 1, 2, 3, 4)
+    MAX_SYMBOLS = 10         # tokens emitted on one frame before forcing a step
+
+    def __init__(self, model_dir: str | Path, device: str = "NPU",
+                 small_device: str = "CPU", cache_dir: str | Path | None = None,
+                 threads: int = 0):
+        import json
+        import openvino as ov
+        d = Path(model_dir).expanduser()
+        files = {n: d / f"parakeet_{n}.xml" for n in ("melspectogram", "encoder", "decoder", "joint")}
+        for p in files.values():
+            if not p.exists():
+                raise FileNotFoundError(f"no Parakeet model at {d} ({p.name} missing)")
+        core = ov.Core()
+        if cache_dir:
+            Path(cache_dir).mkdir(parents=True, exist_ok=True)
+            core.set_property({"CACHE_DIR": str(cache_dir)})
+        dev, small = device.upper(), small_device.upper()
+        for want in {dev, small}:
+            if want not in core.available_devices:
+                raise RuntimeError(
+                    f"OpenVINO sees {core.available_devices}, not {want} — the driver "
+                    f"is missing, or this process is not in group render")
+
+        def cfg(dv):
+            return {"INFERENCE_NUM_THREADS": threads} if dv == "CPU" and threads else {}
+        self.mel = core.compile_model(str(files["melspectogram"]), small, cfg(small))
+        self.encoder = core.compile_model(str(files["encoder"]), dev, cfg(dev))
+        self.decoder = core.compile_model(str(files["decoder"]), small, cfg(small)).create_infer_request()
+        self.joint = core.compile_model(str(files["joint"]), small, cfg(small)).create_infer_request()
+        vocab = json.loads((d / "parakeet_vocab.json").read_text())
+        self.vocab = {int(k): v for k, v in vocab.items() if int(k) < self.BLANK}
+
+    def _predict(self, token: int, h, c):
+        r = self.decoder.infer({"targets": np.array([[token]], np.int32), "h_in": h, "c_in": c})
+        return (r["decoder_output"].copy(), r["h_out"].copy(), r["c_out"].copy())
+
+    def __call__(self, audio: np.ndarray) -> str:
+        audio = np.asarray(audio, np.float32)
+        limit = (self.FRAMES - 1) * RATE // 100
+        if len(audio) > limit:               # the encoder's window: keep the end
+            audio = audio[-limit:]
+        if len(audio) < RATE // 10:
+            audio = np.pad(audio, (0, RATE // 10 - len(audio)))
+        m = self.mel([audio[None, :], np.array([len(audio)], np.int32)])
+        mel, n = m[0], int(m[1][0])
+        feats = np.zeros((1, 128, self.FRAMES), np.float32)
+        n = min(n, self.FRAMES, mel.shape[2])
+        feats[:, :, :n] = mel[:, :, :n]
+        e = self.encoder([feats, np.array([n], np.int32)])
+        enc, T = e[0], int(e[1][0])          # (1, 1024, 188), valid frames
+        enc = np.ascontiguousarray(enc[0].T)  # (frames, 1024)
+        h = np.zeros((2, 1, 640), np.float32)
+        c = np.zeros((2, 1, 640), np.float32)
+        dec, h, c = self._predict(self.BLANK, h, c)
+        tokens: list[int] = []
+        t = emitted = 0
+        while t < T:
+            logits = self.joint.infer({"encoder_outputs": enc[t][None, None, :],
+                                       "decoder_outputs": dec})["logits"].reshape(-1)
+            tok = int(np.argmax(logits[:self.BLANK + 1]))
+            skip = self.DURATIONS[int(np.argmax(logits[self.BLANK + 1:]))]
+            if tok != self.BLANK:
+                tokens.append(tok)
+                dec, h, c = self._predict(tok, h, c)
+                emitted += 1
+            if tok == self.BLANK and skip == 0:
+                skip = 1
+            if skip == 0 and emitted >= self.MAX_SYMBOLS:
+                skip = 1
+            if skip:
+                emitted = 0
+            t += skip
+        return "".join(self.vocab.get(i, "") for i in tokens).replace("▁", " ").strip()
+
+
+class ParakeetTranscriber(_Transcriber):
+    """Parakeet TDT 0.6B v2 through OpenVINO: the encoder on the NPU (or GPU/CPU)."""
+
+    name = "parakeet"
+
+    def __init__(self, model_dir: str | Path = DEFAULT_PARAKEET_MODEL,
+                 device: str = DEFAULT_PARAKEET_DEVICE, log=print):
+        super().__init__(log=log)
+        path = Path(model_dir).expanduser()
+        self.model_dir = path if path.is_absolute() else MODELS_DIR / path
+        self.model_name = self.model_dir.name
+        self.device = device.upper()
+
+    def _build(self):
+        return ParakeetDecoder(self.model_dir, self.device,
+                               cache_dir=MODELS_DIR / ".ov-cache", threads=2)
+
+    def _run(self, model, audio: np.ndarray) -> str:
+        return model(audio)
+
+
 def make(cfg: dict, log=print):
     """The transcriber ``voice`` settings ask for, or None for Vosk alone."""
     kind = str((cfg or {}).get("transcriber") or "vosk").lower()
+    if kind == "parakeet":
+        return ParakeetTranscriber(
+            model_dir=str(cfg.get("parakeet_model") or DEFAULT_PARAKEET_MODEL),
+            device=str(cfg.get("parakeet_device") or DEFAULT_PARAKEET_DEVICE), log=log)
     if kind != "whisper":
         return None
     device = str(cfg.get("whisper_device") or DEFAULT_DEVICE).lower()
