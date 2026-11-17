@@ -187,6 +187,14 @@ DEFAULT_SETTINGS = {
         "weather": {"lat": 41.6986, "lon": -88.0684, "name": "Bolingbrook"},
         "local_model": "qwen2.5:3b",
         "local_host": "http://127.0.0.1:11434",
+        # "openvino": the local model runs in-process on the Arc GPU through
+        # OpenVINO GenAI (inmoov/local_ov.py) — Qwen3-4B-Instruct-2507, 9/9 on
+        # the bench at 36 tok/s against qwen2.5:3b's 8/9 at 25. Ollama and
+        # local_model above stay as its fallback (missing model, failed load).
+        # "ollama": the old path, unchanged.
+        "local_engine": "openvino",
+        "local_ov_model": "~/fred/ov-llm/Qwen3-4B-Instruct-2507-int4-ov",
+        "local_ov_device": "GPU",
         # Whether FRED may look through his eye camera to answer a question.
         # Cloud-only: the local model is text-only, so this does nothing on the
         # "local" backend. A look costs ~1000 image tokens (about $0.0016 at

@@ -35,6 +35,7 @@ import time
 from . import commands, face_id, fillers, sysinfo
 from .local_brain import (DEFAULT_HOST as LOCAL_HOST, DEFAULT_MODEL as LOCAL_MODEL,
                           LocalClient)
+from . import local_ov
 
 try:
     import anthropic
@@ -385,6 +386,8 @@ class Brain:
                  history_idle_secs: float = HISTORY_IDLE_SECS,
                  backend: str = "auto", local_model: str | None = None,
                  local_host: str | None = None, vision: bool = True,
+                 local_engine: str = "ollama", local_ov_model: str | None = None,
+                 local_ov_device: str | None = None,
                  look_min_secs: float = LOOK_MIN_SECS,
                  web_search: bool = True, web_location: dict | None = None,
                  face_recall: bool = True, face_hold_camera: bool = False):
@@ -422,8 +425,12 @@ class Brain:
         # The local model. Constructing this is free — it opens no connection and
         # only probes the daemon when asked — so it's always built, and whether
         # it's usable is answered by local_available() at call time.
-        self._local = LocalClient(host=local_host or LOCAL_HOST,
-                                  model=local_model or LOCAL_MODEL)
+        # local_engine "openvino" runs the model in-process on the Arc GPU
+        # (local_ov.py) with this Ollama client behind it as the fallback.
+        self._local = local_ov.make_client(
+            local_engine,
+            LocalClient(host=local_host or LOCAL_HOST, model=local_model or LOCAL_MODEL),
+            local_ov_model, local_ov_device)
         self._cloud_failed_at = 0.0      # monotonic; 0 = cloud not known-bad
         # Rolling conversation memory: the last few *final* user/assistant text
         # pairs (never the intermediate tool_use/tool_result blocks), replayed
@@ -674,6 +681,8 @@ class Brain:
                 "claude_error": self._ai_error,
                 "local_model": self._local.model, "local_ready": self._local.available(),
                 "local_host": self._local.host, "local_models": self._local.models(),
+                "local_engine": getattr(self._local, "engine", "ollama"),
+                "local_error": getattr(self._local, "load_error", None),
                 "active": self._pick_backend(),
                 # Vision: the switch, and whether a look would actually work.
                 # Separate on purpose — "on but no camera" and "camera but
