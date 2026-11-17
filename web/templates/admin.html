@@ -94,6 +94,20 @@
   .stchip.pass { color:var(--ok); border-color:#0a5; }
   .stchip.warn { color:var(--warn); border-color:#7a5a10; }
   .stchip.fail { color:var(--bad); border-color:#a33; background:#3a0d0d; }
+  /* poses */
+  .pose { border-top:1px solid var(--border); padding:8px 0; }
+  .pose .ph { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .pose .ph b { font-size:14.5px; cursor:pointer; }
+  .pose .pmeta { color:var(--mut); font-size:12.5px; }
+  .pose .ph .grow { flex:1; }
+  .pdrift { font-size:11px; font-weight:700; color:var(--warn); border:1px solid #7a5a10;
+            border-radius:999px; padding:1px 8px; }
+  .pjoints { display:grid; grid-template-columns:minmax(120px,170px) repeat(3, auto); gap:2px 14px;
+             font-size:12.5px; color:var(--mut); margin:6px 0 2px 4px;
+             font-variant-numeric:tabular-nums; justify-content:start; }
+  .pjoints .hd { text-transform:uppercase; font-size:11px; letter-spacing:.05em; }
+  .pjoints .chg { color:var(--warn); }
+  #poseParts label { display:flex; align-items:center; gap:6px; margin-right:14px; }
   @media (max-width:600px) { .strow { grid-template-columns:54px 1fr; }
                              .strow .det { grid-column:2; } }
   .linkstat { display:flex; align-items:center; gap:8px; color:var(--mut); font-size:12.5px; }
@@ -246,6 +260,7 @@
       <a href="#sec-camera" data-sec="sec-camera">Camera</a>
       <a href="#sec-led" data-sec="sec-led">Status LED</a>
       <a href="#sec-arms" data-sec="sec-arms">Arm servos</a>
+      <a href="#sec-poses" data-sec="sec-poses">Poses</a>
       <a href="#sec-wifi" data-sec="sec-wifi">WiFi</a>
       <a href="#sec-display" data-sec="sec-display">Chest display</a>
       <a href="#sec-voice" data-sec="sec-voice">Voice &amp; AI</a>
@@ -526,6 +541,37 @@
        the arms too. Nothing is locked out afterwards: a joint holds again as soon as it is
        enabled or moved. <b>Stop the arms</b> is the stronger one — it also refuses all motion
        until you switch it back.</p>
+  </section>
+
+  <section class="panel" id="sec-poses">
+    <p class="phead">Poses</p>
+    <div class="row" style="margin-bottom:8px">
+      <div class="label"><b>Save where he is now</b>
+        <span>set him up with the sliders, tick the parts to keep, name it</span></div>
+      <div class="grow"></div>
+      <input type="text" class="wide" id="poseName" maxlength="40" placeholder="e.g. wave up"
+             onkeydown="if(event.key==='Enter')savePose()">
+      <button class="primary" onclick="savePose()">Save pose</button>
+    </div>
+    <div class="row" id="poseParts" style="margin-bottom:12px"></div>
+    <div class="row" style="margin-bottom:12px">
+      <div class="label"><b>Glide time</b><span>how long a pose takes to reach, in seconds</span></div>
+      <div class="grow"></div>
+      <input type="number" class="narrow" id="poseSecs" min="0.3" max="10" step="0.1" value="2">
+    </div>
+    <div id="poseList"></div>
+    <p class="hint">A pose remembers each joint as a <b>place in its calibrated range</b>, not a
+       raw angle &mdash; an elbow saved at 130&deg; in a 70&ndash;140 range is 86% of the way, and
+       if the range is later recalibrated to 60&ndash;130 the same pose plays at 120&deg;. A pose
+       saved against an older calibration is marked <b>recalibrated</b>; open it to see each
+       joint's saved angle beside the one it plays at now.
+       <br><br><b>Go</b> glides every joint in the pose there at once, arriving together &mdash;
+       slower than the glide time if a joint has far to go. It never switches an arm joint on:
+       a joint that is off is skipped (switch it on from <b>Arm servos</b> first). Kill, Esc,
+       Relax or Stop on the arms ends a glide part-way. Face tracking is switched off when a
+       pose includes the eyes, neck or head tilt, or it would undo the pose as it landed.
+       A joint that has not moved since FRED started has no known position and is left out of
+       a saved pose.</p>
   </section>
 
   <section class="panel" id="sec-wifi">
@@ -1583,6 +1629,7 @@ initDropzone();
 loadClips();
 loadTerminals();
 loadSelfTest();
+loadPoses();
 
 // ---- arm servo boards ---------------------------------------------------
 let BOARDS = null;
@@ -2002,6 +2049,92 @@ async function runMotionTest() {
   if (d.error) { toast(d.error, true); return; }
   pollSelfTest('/api/selftest/motion', true);
 }
+// ---- poses ----------------------------------------------------------------
+let POSE_OPEN = new Set();
+function renderPoses(d) {
+  if (!d || !d.poses) return;
+  const pp = document.getElementById('poseParts');
+  if (!pp.childElementCount) {
+    pp.innerHTML = d.parts.map(p => `<label><input type="checkbox" value="${p.id}"
+      ${p.id.endsWith('hand') ? '' : 'checked'}> ${esc(p.label)}</label>`).join('');
+  }
+  const label = Object.fromEntries(d.parts.map(p => [p.id, p.label]));
+  const list = document.getElementById('poseList');
+  if (!d.poses.length) {
+    list.innerHTML = '<p class="hint" style="margin:0">No poses saved yet.</p>'; return;
+  }
+  list.innerHTML = d.poses.map((p, i) => {
+    const when = p.saved_at ? new Date(p.saved_at).toLocaleString() : '';
+    const parts = (p.parts || []).map(x => label[x] || x).join(', ');
+    let joints = '';
+    if (POSE_OPEN.has(p.name)) {
+      joints = `<div class="pjoints"><span class="hd">joint</span><span class="hd">saved</span>
+        <span class="hd">plays at</span><span class="hd">of range</span>` +
+        p.joints.map(j => `<span>${esc(j.name)}</span>
+          <span>${j.saved_deg}&deg; <small>(${j.saved_min}&ndash;${j.saved_max})</small></span>
+          <span class="${j.drifted ? 'chg' : ''}">${j.known ? `${j.now_deg}&deg;
+            <small>(${j.now_min}&ndash;${j.now_max})</small>` : 'not connected'}</span>
+          <span>${j.pct}%</span>`).join('') + '</div>';
+    }
+    return `<div class="pose"><div class="ph">
+        <b onclick="togglePose(${i})">${POSE_OPEN.has(p.name) ? '&#9662;' : '&#9656;'} ${esc(p.name)}</b>
+        ${p.drifted ? '<span class="pdrift">recalibrated</span>' : ''}
+        <span class="pmeta">${esc(parts)} &middot; ${p.joints.length} joints &middot; ${esc(when)}</span>
+        <span class="grow"></span>
+        <button class="primary" onclick="goPose(${i})">&#9654; Go</button>
+        <button onclick="resavePose(${i})" title="Save where the same parts are now, over this pose">Update</button>
+        <button onclick="deletePose(${i})">Delete</button>
+      </div>${joints}</div>`;
+  }).join('');
+  window.POSES = d.poses;
+}
+async function loadPoses() { renderPoses(await api('/api/poses')); }
+function togglePose(i) {
+  const n = POSES[i].name;
+  POSE_OPEN.has(n) ? POSE_OPEN.delete(n) : POSE_OPEN.add(n);
+  loadPoses();
+}
+async function savePose(name, parts, overwrite) {
+  name = name || document.getElementById('poseName').value.trim();
+  parts = parts || [...document.querySelectorAll('#poseParts input:checked')].map(x => x.value);
+  if (!name) { toast('Give the pose a name', true); return; }
+  let r = await api('/api/poses', {name, parts, overwrite: !!overwrite});
+  if (r.error && /already a pose/.test(r.error) && !overwrite) {
+    if (!confirm(`Replace the pose "${name}" with where he is now?`)) return;
+    r = await api('/api/poses', {name, parts, overwrite: true});
+  }
+  if (r.error) { toast(r.error, true); renderPoses(r); return; }
+  renderPoses(r);
+  document.getElementById('poseName').value = '';
+  toast(`Saved "${r.saved}" — ${r.joints.length} joints` +
+        (r.unknown.length ? `, ${r.unknown.length} left out (position unknown)` : ''));
+}
+function resavePose(i) {
+  const p = POSES[i];
+  if (!confirm(`Save where his ${p.parts.length > 1 ? 'parts are' : 'part is'} now over "${p.name}"?`)) return;
+  savePose(p.name, p.parts, true);
+}
+async function goPose(i) {
+  const name = POSES[i].name;
+  const seconds = parseFloat(document.getElementById('poseSecs').value) || 2;
+  const r = await api('/api/poses/go', {name, seconds});
+  if (r.error) { toast(r.error, true); return; }
+  const skipped = Object.keys(r.skipped || {});
+  let msg = r.interrupted ? `"${name}" stopped part-way` :
+            `"${name}": ${r.moved.length} joints in ${r.seconds}s`;
+  if (skipped.length) msg += ` — ${skipped.length} skipped (${Object.values(r.skipped)[0]})`;
+  if (r.audit) msg += ' — audit mode, nothing moved';
+  if (r.tracking_stopped) msg += ' — face tracking off';
+  toast(msg, r.interrupted || skipped.length > 0);
+}
+async function deletePose(i) {
+  const name = POSES[i].name;
+  if (!confirm(`Delete the pose "${name}"?`)) return;
+  const r = await api('/api/poses/delete', {name});
+  if (r.error) { toast(r.error, true); return; }
+  renderPoses(r);
+}
+
 async function loadSelfTest() {
   const [a, m] = await Promise.all([api('/api/selftest'), api('/api/selftest/motion')]);
   // Show whichever ran most recently; carry on polling one that is mid-run.
@@ -2031,6 +2164,8 @@ async function loadSelfTest() {
     try { localStorage.setItem('adminSec', id); } catch (e) {}
     if (push) history.replaceState(null, '', '#' + id);
     window.scrollTo(0, 0);
+    // Limits change on the Arm servos tab; show poses against today's.
+    if (id === 'sec-poses' && window.loadPoses) loadPoses();
   }
   for (const a of links)
     a.addEventListener('click', e => { e.preventDefault(); show(a.dataset.sec, true); });

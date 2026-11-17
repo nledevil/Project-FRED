@@ -333,6 +333,18 @@ class ServoBoards:
         """name -> servo config, for every joint that has a side and a channel."""
         return {name: s for name, (_uid, s) in self._named().items()}
 
+    def live_names(self) -> set[str]:
+        """Names of the joints that are switched on and have a pulse now."""
+        return {name for name, (uid, joint, s) in self._keyed().items()
+                if (uid, joint) in self._live and self._links.get(uid)
+                and self._links[uid].online and self._links[uid].us[s["channel"]]}
+
+    @property
+    def epoch(self) -> int:
+        """Bumps on every kill, relax and stop. A long move notes it before it
+        starts and gives up when it changes — whoever let go meant it."""
+        return self._letgo
+
     def _named(self) -> dict[str, tuple[str, dict]]:
         return {name: (uid, s) for name, (uid, _joint, s) in self._keyed().items()}
 

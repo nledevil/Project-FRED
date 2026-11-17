@@ -39,7 +39,7 @@
         },
         "elbow": {
           "min_angle": 70.0,
-          "max_angle": 144.0,
+          "max_angle": 157.0,
           "rest_angle": 78.0,
           "actuation_range": 180,
           "pulse_min_us": 500,
@@ -164,7 +164,7 @@
           "description": "Elbow up/down (uncalibrated)"
         },
         "wrist": {
-          "min_angle": 45.0,
+          "min_angle": 0.0,
           "max_angle": 180.0,
           "rest_angle": 160.0,
           "actuation_range": 180,

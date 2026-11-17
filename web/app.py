@@ -65,6 +65,7 @@ from inmoov.settings import load_settings, save_settings  # noqa: E402
 from inmoov import auth  # noqa: E402
 from inmoov import whoami as whoami_mod  # noqa: E402
 from inmoov.selftest import SelfTest, MotionTest  # noqa: E402
+from inmoov.poses import Poses, PoseError  # noqa: E402
 from inmoov.mic_doa import MicDoa, TUNABLE as DOA_TUNABLE  # noqa: E402
 from inmoov import xvf_params              # noqa: E402
 from inmoov.diagnostic import DiagnosticMode, Refused as DiagRefused  # noqa: E402
@@ -370,6 +371,7 @@ _selftest_parts = SimpleNamespace(
     inference_device=whoami_mod.inference_device)
 _selftest = SelfTest(_selftest_parts, speak=_assistant.speak, log=_log)
 _motiontest = MotionTest(_selftest_parts, log=_log)
+_poses = Poses(_ctrl, _boards)                # saved positions: config/poses.json
 
 # Audit (dry run) mode. This blocks NOTHING at the API layer:
 # every control still works and still reports what it would have done. The
@@ -1515,6 +1517,67 @@ def api_motiontest():
         return jsonify({"error": "the self-test is still running"}), 409
     started = _motiontest.start()
     return jsonify({**_motiontest.status(), "started": started})
+
+
+# ---- poses ----------------------------------------------------------------
+@app.get("/api/poses")
+@protected
+def api_poses():
+    """Every saved pose, each joint with its saved angle and the angle it
+    plays at under today's calibration (see inmoov/poses.py)."""
+    return jsonify(_poses.describe())
+
+
+@app.post("/api/poses")
+@protected
+def api_poses_save():
+    """Save where the chosen parts are now: {"name", "parts": [...], "overwrite"?}."""
+    data = request.get_json(silent=True) or {}
+    try:
+        with _lock:
+            saved = _poses.save(data.get("name"), data.get("parts") or [],
+                                overwrite=bool(data.get("overwrite")))
+    except PoseError as e:
+        return jsonify({"error": str(e), **_poses.describe()}), 409
+    return jsonify({**saved, **_poses.describe()})
+
+
+@app.post("/api/poses/go")
+@protected
+def api_poses_go():
+    """Glide into a pose: {"name", "seconds"?}. Arm joints that are off are
+    skipped, never switched on. Answers when the move is done."""
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "")
+    try:
+        seconds = float(data.get("seconds", 2.0))
+        targets = _poses.targets(name)
+    except (TypeError, ValueError):
+        return jsonify({"error": "seconds must be a number"}), 400
+    except PoseError as e:
+        return jsonify({"error": str(e)}), 404
+    # The face tracker drives the eyes, neck and tilt every frame and would
+    # undo the pose as it lands. Stopped outside _lock, as /api/relax does.
+    stopped = False
+    if _tracker.is_tracking() and set(targets) & _tracker.driven():
+        _tracker.stop()
+        stopped = True
+    try:
+        with _lock:
+            result = _poses.go(name, seconds)
+    except PoseError as e:
+        return jsonify({"error": str(e)}), 404
+    return jsonify({**result, "tracking_stopped": stopped, "audit": _audit_mode})
+
+
+@app.post("/api/poses/delete")
+@protected
+def api_poses_delete():
+    try:
+        _poses.delete(str((request.get_json(silent=True) or {}).get("name") or ""))
+    except PoseError as e:
+        return jsonify({"error": str(e)}), 404
+    return jsonify(_poses.describe())
 
 
 @app.get("/api/mic")
