@@ -33,6 +33,13 @@ prompt and tool set on this machine (Intel Arc iGPU, Vulkan):
 qwen3 is a *reasoning* model: it spends a hundred-plus tokens thinking, and on
 this build the thinking leaks into ``content`` (so FRED would say it out loud)
 while its tool calls get lost. Don't use a reasoning model for a talking head.
+
+Later Ollama builds split the thinking out into its own field instead, which
+is worse in a different way: FRED says nothing at all for the ~20 s qwen3:4b
+spends thinking (benched 2026-09-13). So any model that *can* think is asked
+not to — ``think: false`` on every request, decided per model from Ollama's
+``/api/show`` capabilities (``think_for``). Models that can't think (qwen2.5)
+get no ``think`` key at all, exactly the request they always got.
 """
 from __future__ import annotations
 
@@ -59,6 +66,19 @@ _KEEP_ALIVE = -1
 # tok/s where 12 threads gets 123. Three quarters of the cores, so the tracker
 # and TTS still get some while FRED thinks.
 _NUM_THREAD = max(2, ((os.cpu_count() or 4) * 3) // 4)
+
+# The context window, sent on every request (and the same on the warm-up, or
+# Ollama reloads the model to change it). Ollama's default here is 4096, and
+# FRED's prompt outgrew it: by 2026-11 the system prompt, 24 tool schemas and
+# the facts block came to ~4,200 tokens before any conversation. Past the
+# window Ollama does not fail, it *truncates* — keeps 4 tokens of the front and
+# the last half of the window ("truncating input prompt limit=2050" in its
+# log), i.e. it cuts away most of the system prompt and tool descriptions. The
+# model then answered "what is your name" with tell_joke, and every turn
+# re-read 2,000 tokens because the cut point moved, ~2 s each. 8192 holds the
+# prompt plus six remembered exchanges with room over; the KV cache for it is
+# a few hundred MB on a 3B model.
+_NUM_CTX = 8192
 
 # A local model is a fixed cost we control, unlike a network round trip, so the
 # timeout only has to cover a pathological generation, not congestion.
@@ -252,7 +272,32 @@ class LocalClient:
         self._lock = threading.Lock()
         self._healthy: bool | None = None
         self._checked = 0.0
+        self._think: dict[str, bool | None] = {}
         self.messages = self._Messages(self)
+
+    # ---- thinking ------------------------------------------------------------
+    def think_for(self, model: str | None = None) -> bool | None:
+        """The ``think`` value to send for ``model``: False if it can think, None
+        (send nothing) if it can't or we can't tell.
+
+        A talking head never wants a reasoning pass — the person in front of
+        him hears silence for as long as it lasts — so the answer is never True.
+        Asked once per model and remembered; an unreachable daemon is not
+        remembered, so the next request asks again.
+        """
+        model = model or self.model
+        if model in self._think:
+            return self._think[model]
+        try:
+            req = urllib.request.Request(
+                f"{self.host}/api/show", data=json.dumps({"model": model}).encode(),
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=5.0) as r:
+                caps = json.loads(r.read()).get("capabilities") or []
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+        self._think[model] = False if "thinking" in caps else None
+        return self._think[model]
 
     # ---- health ----------------------------------------------------------
     def available(self, force: bool = False) -> bool:
@@ -301,9 +346,13 @@ class LocalClient:
         msgs, conv_tools = _to_ollama(system, [{"role": "user", "content": "hi"}], tools)
         payload = {"model": self.model, "stream": False, "keep_alive": _KEEP_ALIVE,
                    "messages": msgs,
-                   "options": {"num_predict": 1, "num_thread": _NUM_THREAD}}
+                   "options": {"num_predict": 1, "num_thread": _NUM_THREAD,
+                               "num_ctx": _NUM_CTX}}
         if conv_tools:
             payload["tools"] = conv_tools
+        think = self.think_for(self.model)
+        if think is not None:
+            payload["think"] = think
         try:
             req = urllib.request.Request(
                 f"{self.host}/api/chat", data=json.dumps(payload).encode(),
@@ -330,8 +379,11 @@ class LocalClient:
                 # Low temperature: FRED answers factual questions and picks tools.
                 # Creativity here reads as unreliability.
                 "options": {"temperature": 0.3, "num_predict": int(max_tokens),
-                            "num_thread": _NUM_THREAD},
+                            "num_thread": _NUM_THREAD, "num_ctx": _NUM_CTX},
             }
             if conv_tools:
                 payload["tools"] = conv_tools
+            think = self._c.think_for(payload["model"])
+            if think is not None:
+                payload["think"] = think
             return _Stream(self._c.host, payload)
