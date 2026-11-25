@@ -68,6 +68,7 @@ GATED = [
     "/api/servo_boards/<uid>/limits", "/api/servo_boards/<uid>/tune",
     "/api/servo_boards/<uid>/rest", "/api/servo_boards/<uid>/kill",
     "/api/servo_boards/relax", "/api/servo_boards/stop",
+    "/api/servo_boards/power", "/api/servo_boards/power/pins",
     "/api/camera", "/api/sounds/terminator/upload", "/api/sounds/terminator/delete",
     "/api/auth/pin", "/api/auth/pin/clear",
     # The AP password is the outermost credential on the robot now that

@@ -231,5 +231,11 @@
         }
       }
     }
+  },
+  "power": {
+    "pins": {
+      "left": null,
+      "right": null
+    }
   }
 }

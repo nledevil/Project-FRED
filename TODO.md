@@ -83,8 +83,17 @@ Left arm:
 
 Secondary priority: after everything above is done.
 
-- [ ] Add a relay to the left servo controller's power
-- [ ] Add a relay to the right servo controller's power
+- [x] Add a relay to the left servo controller's power
+- [x] Add a relay to the right servo controller's power
+  - Done 2026-11-18 as two MOSFET modules on a third RP2040-Zero, the arm
+    power board (uid 2810490230323534, GP28 + GP29). Firmware
+    `firmware/power_board_node/main.py`; driver in `inmoov/servo_boards.py`
+    (kept apart from the servo boards by node type); Admin -> Arm servos ->
+    Arm power. Off at boot, on when an arm moves, off on Relax all /
+    whole-board kill / Stop / brain silent 3 s. Test: `tools/test_arm_power.py`.
+  - [ ] Which pin feeds which arm (set with the drop-downs; until then the
+        arms get no power at all).
+  - [ ] Check the MOSFET module turns fully on from 3.3 V (no heat at ~2.5 A).
   - Why: the arm servos are digital and hold their position with no signal,
     so Relax all, Kill and Stop the arms leave the arm stiff and powered —
     only cutting V+ releases it (measured 2026-10-04: ~2.5 A with every

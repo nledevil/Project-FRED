@@ -2265,6 +2265,34 @@ def api_servo_boards_stop():
     return jsonify(_boards.describe())
 
 
+@app.post("/api/servo_boards/power")
+@protected
+def api_servo_boards_power():
+    """Switch an arm's servo supply: {"side": "left", "on": true}, or one raw
+    power-board output {"pin": 28, "on": true} (to find out which arm it feeds).
+    Off is never refused; on is refused while the arms are stopped or audited.
+    Outside _lock, like kill: switching power off must not queue behind a move."""
+    data = request.get_json(silent=True) or {}
+    on = bool(data.get("on"))
+    try:
+        if data.get("pin") is not None:
+            _boards.power_pin(int(data["pin"]), on)
+        else:
+            _boards.set_power(str(data.get("side") or ""), on)
+    except (ServoBoardError, TypeError, ValueError) as e:
+        return jsonify({"error": str(e), **_boards.describe()}), 409
+    return jsonify(_boards.describe())
+
+
+@app.post("/api/servo_boards/power/pins")
+@protected
+def api_servo_boards_power_pins():
+    """Say which power-board output feeds which arm: {"left": 28, "right": 29}."""
+    data = request.get_json(silent=True) or {}
+    return _board_change(lambda: _boards.set_power_pins(
+        {k: v for k, v in data.items() if k in ("left", "right")}))
+
+
 @app.post("/api/camera")
 @protected
 def api_camera():

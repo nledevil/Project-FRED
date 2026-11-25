@@ -547,8 +547,16 @@
       <label class="switch"><span id="armStopLabel" style="color:var(--mut)">Motion allowed</span>
         <input type="checkbox" id="armStop" onchange="onArmStop(this.checked)"></label>
     </div>
+    <div id="armPower"></div>
     <div id="boardList"></div>
-    <p class="hint">Each board is recognised by the RP2040's own serial number, so it keeps its
+    <p class="hint"><b>Arm power</b> is the third board: it switches each arm's servo supply
+       through a MOSFET, and it is the only thing that really makes an arm go limp — the servos
+       are digital and hold their position with no signal. Power is off at boot, comes on by
+       itself when you enable or move a joint on that arm, and goes off on <b>Relax all</b>,
+       a whole-board kill, <b>Stop the arms</b>, or if the brain goes quiet for 3 seconds.
+       Say which output feeds which arm with the drop-downs; <b>On</b>/<b>Off</b> switch one
+       output by hand, which is how to find out (watch the MOSFET module's LED).
+       <br><br>Each board is recognised by the RP2040's own serial number, so it keeps its
        assignments whichever USB port it is plugged into. Pick which arm a board is, then pick the
        joint wired to each of its sixteen channels. <b>Identify</b> wiggles whatever is plugged
        into that channel a little either side of centre and lets it go again — use it to find a
@@ -1730,6 +1738,50 @@ function renderBoards(d) {
   for (const st of d.strangers)
     html += `<p class="clipnote">${esc(st.port.split('/').pop())}: ${esc(st.error)}</p>`;
   box.innerHTML = html;
+  renderPower(d);
+}
+// The arm power board: one row per output pin, which arm it feeds, on/off.
+function renderPower(d) {
+  const box = document.getElementById('armPower');
+  const p = d.power;
+  if (!p) { box.innerHTML = ''; return; }
+  let html = '<div class="sboard"><div class="top"><b>Arm power</b>';
+  if (!p.present) {
+    box.innerHTML = html + '<span class="grow"></span><span class="wchip">not connected</span></div>' +
+      '<p class="clipnote">No arm power board found — with its MOSFETs off the arms have no supply. Rescan once it is plugged in.</p></div>';
+    return;
+  }
+  html += `<span class="uid">board ${esc(p.uid)}</span><span class="grow"></span>` +
+    (p.online ? '<span class="wchip ok">connected</span>' : '<span class="wchip">not connected</span>') +
+    (p.tripped ? `<span class="wchip">tripped: ${esc(p.tripped)}</span>` : '') + '</div>';
+  const pins = Object.keys(p.outputs).length ? Object.keys(p.outputs) : ['28', '29'];
+  for (const pin of pins) {
+    const feeds = Object.entries(p.pins).find(([, v]) => String(v) === pin);
+    const side = feeds ? feeds[0] : '';
+    const opts = ['<option value="">— which arm? —</option>'].concat(d.sides.map(sd =>
+      `<option value="${sd}"${side === sd ? ' selected' : ''}>${sd[0].toUpperCase() + sd.slice(1)} arm</option>`));
+    const on = !!p.outputs[pin];
+    html += `<div class="chrow used"><span class="chnum">GP${esc(pin)}</span>
+      <select onchange='setPowerPin(${JSON.stringify(pin)}, this.value)'>${opts.join('')}</select>
+      ${on ? '<span class="wchip ok">power on</span>' : '<span class="wchip">off</span>'}
+      <button onclick='powerPin(${+pin}, true)'${p.online && !on ? '' : ' disabled'}>On</button>
+      <button onclick='powerPin(${+pin}, false)'${p.online && on ? '' : ' disabled'}>Off</button></div>`;
+  }
+  box.innerHTML = html + '</div>';
+}
+async function powerPin(pin, on) {
+  if (on && !confirm(`Switch on the servo supply on GP${pin}?\n\nServos that still have a pulse will move to it at full speed.`)) return;
+  const d = await api('/api/servo_boards/power', {pin, on});
+  renderBoards(d);
+  if (d.error) toast(d.error, true); else toast(`GP${pin} ${on ? 'on' : 'off'}`);
+}
+function setPowerPin(pin, side) {
+  const cur = (BOARDS && BOARDS.power && BOARDS.power.pins) || {};
+  const body = {};
+  for (const [sd, v] of Object.entries(cur)) if (String(v) === pin) body[sd] = null;
+  if (side) body[side] = +pin;
+  boardChange('/api/servo_boards/power/pins', body,
+              side ? `GP${pin} feeds the ${side} arm` : `GP${pin} unassigned`);
 }
 // One joint's tuning panel. Off: set the limits, then Enable sends it to rest.
 // Live: a slider that runs from min to max — or across the servo's whole range

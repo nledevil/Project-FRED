@@ -24,6 +24,17 @@ a stop, and it stays stopped until ``enable()`` is called on purpose.
 
 **When a board is unreachable** its moves are clamped and recorded locally, it
 reads offline, and the next scan picks it up again when it comes back.
+
+**Arm power.** The arms' servos are digital and hold with no signal, so only
+cutting their supply lets an arm go limp. A third RP2040-Zero, the *power
+board* (``firmware/power_board_node/main.py``), switches each arm's V+ through
+a MOSFET. It answers as ``power_board`` and is kept apart from the servo boards
+everywhere — its own table, never sent a servo command, never listed as an
+arm — and a servo board is never sent a power command. Which output pin feeds
+which arm is ``power.pins`` in servo_boards.json. The rule: off at boot, on
+when a move or tuning switches that arm on, off on relax-all, a whole-board
+kill, stop, and shutdown; the board itself cuts both if this process goes
+quiet for 3 s.
 """
 from __future__ import annotations
 
@@ -42,7 +53,8 @@ except Exception as exc:  # noqa: BLE001 - absent just means nothing is detected
 
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "servo_boards.json"
 
-NODE_TYPE = "servo_board"       # what the firmware calls itself
+NODE_TYPE = "servo_board"       # what the arm servo firmware calls itself
+POWER_NODE = "power_board"      # ...and the arm power board's
 CHANNELS = 16
 # The firmware cuts the outputs after 3 s of silence; ping well inside that.
 HEARTBEAT_S = 1.0
@@ -97,6 +109,8 @@ def load_config(path: str | Path = CONFIG_PATH) -> dict:
         cfg = {}
     cfg.setdefault("port_glob", DEFAULT_PORT_GLOB)
     cfg.setdefault("boards", {})
+    power = cfg.setdefault("power", {})
+    power.setdefault("pins", {"left": None, "right": None})
     return cfg
 
 
@@ -108,9 +122,14 @@ class ServoBoardError(Exception):
 class BoardLink:
     """One board's serial port: a command out, a status line back."""
 
-    def __init__(self, port: str, ser):
+    def __init__(self, port: str, ser, node: str | None = NODE_TYPE):
         self.port = port
         self._ser = ser
+        # The kind of board this link talks to. None only while a scan asks a
+        # new port who it is; the first reply fixes it, and from then on a
+        # reply from any other kind of board drops the link.
+        self.node = node
+        self.on: dict[str, bool] = {}           # power board: pin -> on
         self._lock = threading.Lock()
         self.uid = ""
         self.online = False
@@ -138,15 +157,21 @@ class BoardLink:
             except Exception as e:  # noqa: BLE001 - unplugged mid-exchange
                 self._drop(f"serial error ({e})")
                 raise ServoBoardError(self.error) from e
-            if reply.get("node") != NODE_TYPE:
-                self._drop(f"answers as {reply.get('node')!r}, not a servo board")
+            node = reply.get("node")
+            if self.node is None and node in (NODE_TYPE, POWER_NODE):
+                self.node = node
+            if node != self.node:
+                self._drop(f"answers as {node!r}, not a {self.node or 'known board'}")
                 raise ServoBoardError(self.error)
             self.uid = str(reply.get("uid") or self.uid)
             self.online = True
             self.error = None
-            self.enabled = bool(reply.get("enabled"))
-            self.pca = bool(reply.get("pca"))
-            self.us = list(reply.get("us") or self.us)
+            if node == NODE_TYPE:
+                self.enabled = bool(reply.get("enabled"))
+                self.pca = bool(reply.get("pca"))
+                self.us = list(reply.get("us") or self.us)
+            else:
+                self.on = {str(k): bool(v) for k, v in (reply.get("on") or {}).items()}
             self.tripped = reply.get("tripped")
             if not reply.get("ok"):
                 raise ServoBoardError(reply.get("error") or "board refused the command")
@@ -169,6 +194,7 @@ class BoardLink:
         self.online = False
         self.enabled = False
         self.us = [0] * CHANNELS
+        self.on = {}
         self.error = msg
         try:
             self._ser.close()
@@ -208,7 +234,8 @@ class ServoBoards:
         self._lister = lister or (lambda: sorted(glob.glob(
             self.config.get("port_glob", DEFAULT_PORT_GLOB))))
         self.mock = serial is None and opener is None
-        self._links: dict[str, BoardLink] = {}      # uid -> link
+        self._links: dict[str, BoardLink] = {}      # uid -> link (servo boards only)
+        self._power: dict[str, BoardLink] = {}      # uid -> link (arm power boards only)
         self._strangers: dict[str, str] = {}        # port -> why it is not a board
         self._scan_lock = threading.Lock()
         self._current: dict[tuple[str, str], float] = {}   # (uid, joint) -> angle
@@ -237,13 +264,13 @@ class ServoBoards:
         if self.mock:
             return
         with self._scan_lock:
-            held = {l.port for l in self._links.values() if l.online}
+            held = {l.port for l in self._all_links() if l.online}
             self._strangers = {}
             for port in self._lister():
                 if port in held:
                     continue
                 try:
-                    link = BoardLink(port, self._opener(port))
+                    link = BoardLink(port, self._opener(port), node=None)
                 except Exception as e:  # noqa: BLE001 - busy, no permission, gone
                     self._strangers[port] = f"cannot open ({e})"
                     continue
@@ -255,6 +282,18 @@ class ServoBoards:
                 if not link.uid:
                     link.close()
                     self._strangers[port] = "firmware too old to report an id — reflash it"
+                    continue
+                if link.node == POWER_NODE:
+                    old = self._power.get(link.uid)
+                    if old is not None:
+                        old.close()
+                    else:
+                        print(f"[ServoBoards] found arm power board {link.uid} on {port}")
+                    # Taken as it is, like _adopt does for the servo boards: a
+                    # panel restart quicker than the board's 3 s timeout should
+                    # not drop an arm that is holding. The board itself boots
+                    # with everything off.
+                    self._power[link.uid] = link
                     continue
                 old = self._links.get(link.uid)
                 if old is not None:
@@ -299,7 +338,7 @@ class ServoBoards:
         ticks = 0
         while not self._closing.wait(HEARTBEAT_S / 2):
             ticks += 1
-            for link in list(self._links.values()):
+            for link in self._all_links():
                 if link.online and time.monotonic() - link.last_tx >= HEARTBEAT_S:
                     try:
                         link.request({"op": "ping"})
@@ -310,10 +349,83 @@ class ServoBoards:
             # ours costs a reply timeout each time.
             if ticks % 10 == 0:
                 ports = set(self._lister())
-                known = ({l.port for l in self._links.values() if l.online}
+                known = ({l.port for l in self._all_links() if l.online}
                          | set(self._strangers))
                 if ports - known:
                     self.scan()
+
+    def _all_links(self) -> list[BoardLink]:
+        return list(self._links.values()) + list(self._power.values())
+
+    # ---- arm power ----------------------------------------------------------
+    def _power_link(self) -> BoardLink | None:
+        for link in self._power.values():
+            if link.online:
+                return link
+        return None
+
+    def power_pins(self) -> dict[str, int | None]:
+        pins = self.config.setdefault("power", {}).setdefault("pins", {})
+        return {side: pins.get(side) for side in SIDES}
+
+    def set_power_pins(self, pins: dict) -> None:
+        """Say which power-board output feeds which arm ({"left": 28, ...})."""
+        new = self.power_pins()
+        for side, pin in pins.items():
+            if side not in SIDES:
+                raise ServoBoardError(f"side must be one of {list(SIDES)}")
+            new[side] = None if pin in (None, "") else int(pin)
+        used = [p for p in new.values() if p is not None]
+        if len(used) != len(set(used)):
+            raise ServoBoardError("both arms cannot share one power output")
+        self.config.setdefault("power", {})["pins"] = new
+
+    def power_state(self) -> dict[str, bool | None]:
+        """side -> True/False, or None when it cannot be known (no board, no pin)."""
+        link, pins = self._power_link(), self.power_pins()
+        return {side: (None if link is None or pin is None
+                       else bool(link.on.get(str(pin))))
+                for side, pin in pins.items()}
+
+    def power_pin(self, pin: int, on: bool) -> dict:
+        """Switch one raw output — for finding out which arm a pin feeds."""
+        link = self._power_link()
+        if link is None:
+            raise ServoBoardError("the arm power board is not connected")
+        if on and (self._stopped or self._audit):
+            raise ServoBoardError("the arms are stopped" if self._stopped
+                                  else "audit mode is on — nothing moves")
+        return link.request({"op": "power", "on": {str(int(pin)): bool(on)}})
+
+    def set_power(self, side: str, on: bool) -> None:
+        """Switch one arm's servo supply. Raises when it cannot be done."""
+        if side not in SIDES:
+            raise ServoBoardError(f"side must be one of {list(SIDES)}")
+        pin = self.power_pins().get(side)
+        if pin is None:
+            raise ServoBoardError(f"no power output is set for the {side} arm")
+        self.power_pin(pin, on)
+
+    def power_off_all(self) -> None:
+        """Cut both arms' supply. Never raises: it is what stops call."""
+        for link in list(self._power.values()):
+            if link.online:
+                try:
+                    link.request({"op": "off"})
+                except ServoBoardError:
+                    pass
+
+    def _power_for(self, uid: str) -> None:
+        """Make sure the arm that board `uid` drives has its supply on before a
+        move. Quiet when there is no power board or no pin for that arm — an
+        arm wired straight to its supply still moves."""
+        side = self.config["boards"].get(uid, {}).get("side", "")
+        if side not in SIDES or self.power_state().get(side) is not False:
+            return
+        try:
+            self.set_power(side, True)
+        except ServoBoardError as e:
+            print(f"[ServoBoards] could not power the {side} arm: {e}")
 
     # ---- lookup -----------------------------------------------------------
     def _board_cfg(self, uid: str) -> dict:
@@ -498,6 +610,7 @@ class ServoBoards:
                "rate": max(1, round(dps * abs(s["pulse_max_us"] - s["pulse_min_us"]) / rng))}
         if key in self._current:            # where it was last left, if we know
             cmd["from"] = {ch: self._pulse_us(s, self._current[key])}
+        self._power_for(uid)
         try:
             reply = self._send(uid, cmd)
             if key not in self._live:       # killed while that was on the wire
@@ -542,7 +655,15 @@ class ServoBoards:
         cfg = self._board_cfg(uid)
         if joint is None:
             self._live = {k for k in self._live if k[0] != uid}
-            self._stopped_at(uid, self._send(uid, {"op": "relax"}))
+            side = cfg.get("side", "")
+            try:
+                self._stopped_at(uid, self._send(uid, {"op": "relax"}))
+            finally:
+                if side in SIDES and self.power_pins().get(side) is not None:
+                    try:
+                        self.set_power(side, False)
+                    except ServoBoardError:
+                        pass
             return
         self._live.discard((uid, joint))
         ch = cfg["servos"].get(joint, {}).get("channel")
@@ -576,6 +697,7 @@ class ServoBoards:
         link = self._links.get(uid)
         was_enabled = bool(link and link.enabled)
         ch = str(channel)
+        self._power_for(uid)
         self._send(uid, {"op": "set", "us": {ch: IDENTIFY_CENTRE_US}})
         self._send(uid, {"op": "enable", "on": True})
         try:
@@ -637,7 +759,19 @@ class ServoBoards:
                 "channels": channels, "servos": servos,
             })
         boards.sort(key=lambda x: (not x["online"], x["side"] or "~", x["uid"]))
-        return {"boards": boards,
+        plink = self._power_link()
+        known_power = plink or next(iter(self._power.values()), None)
+        power = {"present": known_power is not None,
+                 "online": plink is not None,
+                 "uid": known_power.uid if known_power else None,
+                 "port": known_power.port if known_power else None,
+                 "pins": self.power_pins(),
+                 "outputs": dict(plink.on) if plink else {},
+                 "on": self.power_state(),
+                 "tripped": plink.tripped if plink else None,
+                 "error": None if plink else (known_power.error if known_power
+                                              else "not connected")}
+        return {"boards": boards, "power": power,
                 "strangers": [{"port": p, "error": e}
                               for p, e in sorted(self._strangers.items())],
                 "joints": JOINTS, "sides": list(SIDES), "channels": CHANNELS,
@@ -687,6 +821,8 @@ class ServoBoards:
             per_board.setdefault(uid, {})[str(s["channel"])] = self._pulse_us(s, target)
         if not self._audit:
             for uid, pulses in per_board.items():
+                if not self._stopped:
+                    self._power_for(uid)
                 try:
                     reply = self._send(uid, {"op": "set", "us": pulses})
                     if not reply.get("enabled") and not self._stopped:
@@ -731,6 +867,7 @@ class ServoBoards:
             targets = [(uid, {"op": "relax", "ch": [s["channel"]]})]
         else:
             self._live.clear()
+            self.power_off_all()            # the only thing that makes them limp
             targets = [(uid, {"op": "relax"}) for uid in self._links]
         for uid, cmd in targets:
             try:
@@ -748,6 +885,7 @@ class ServoBoards:
         self._stopped = True
         self._letgo += 1
         self._live.clear()
+        self.power_off_all()
         for uid in list(self._links):
             try:
                 self._send(uid, {"op": "enable", "on": False})
@@ -786,4 +924,6 @@ class ServoBoards:
                 link.request({"op": "relax"})   # so a later enable replays nothing
             except ServoBoardError:
                 pass
+            link.close()
+        for link in list(self._power.values()):
             link.close()
