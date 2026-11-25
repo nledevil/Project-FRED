@@ -7,7 +7,7 @@
         "shoulder": {
           "min_angle": 125.0,
           "max_angle": 175.0,
-          "rest_angle": 150.0,
+          "rest_angle": 125.0,
           "actuation_range": 180,
           "pulse_min_us": 500,
           "pulse_max_us": 2500,
@@ -17,8 +17,8 @@
         },
         "shoulder_rotate": {
           "min_angle": 0.0,
-          "max_angle": 160.0,
-          "rest_angle": 0.0,
+          "max_angle": 170.0,
+          "rest_angle": 170.0,
           "actuation_range": 180,
           "pulse_min_us": 500,
           "pulse_max_us": 2500,
@@ -40,7 +40,7 @@
         "elbow": {
           "min_angle": 70.0,
           "max_angle": 157.0,
-          "rest_angle": 78.0,
+          "rest_angle": 70.0,
           "actuation_range": 180,
           "pulse_min_us": 500,
           "pulse_max_us": 2500,
@@ -51,7 +51,7 @@
         "wrist": {
           "min_angle": 0.0,
           "max_angle": 180.0,
-          "rest_angle": 180.0,
+          "rest_angle": 31.0,
           "actuation_range": 180,
           "pulse_min_us": 500,
           "pulse_max_us": 2500,
@@ -60,9 +60,9 @@
           "description": "Wrist rotate (uncalibrated)"
         },
         "thumb": {
-          "min_angle": 60.0,
-          "max_angle": 170.0,
-          "rest_angle": 165.0,
+          "min_angle": 24.0,
+          "max_angle": 110.0,
+          "rest_angle": 110.0,
           "actuation_range": 180,
           "pulse_min_us": 500,
           "pulse_max_us": 2500,
@@ -82,9 +82,9 @@
           "description": "Index finger open/close (uncalibrated)"
         },
         "middle": {
-          "min_angle": 50.0,
-          "max_angle": 180.0,
-          "rest_angle": 180.0,
+          "min_angle": 0.0,
+          "max_angle": 145.0,
+          "rest_angle": 145.0,
           "actuation_range": 180,
           "pulse_min_us": 500,
           "pulse_max_us": 2500,
@@ -93,8 +93,8 @@
           "description": "Middle finger open/close (uncalibrated)"
         },
         "ring": {
-          "min_angle": 60.0,
-          "max_angle": 180.0,
+          "min_angle": 40.0,
+          "max_angle": 160.0,
           "rest_angle": 125.0,
           "actuation_range": 180,
           "pulse_min_us": 500,
@@ -104,9 +104,9 @@
           "description": "Ring finger open/close (uncalibrated)"
         },
         "pinky": {
-          "min_angle": 70.0,
-          "max_angle": 180.0,
-          "rest_angle": 175.0,
+          "min_angle": 35.0,
+          "max_angle": 125.0,
+          "rest_angle": 106.0,
           "actuation_range": 180,
           "pulse_min_us": 500,
           "pulse_max_us": 2500,
@@ -143,8 +143,8 @@
         },
         "shoulder_rotate": {
           "min_angle": 0.0,
-          "max_angle": 160.0,
-          "rest_angle": 0.0,
+          "max_angle": 170.0,
+          "rest_angle": 170.0,
           "actuation_range": 180,
           "pulse_min_us": 500,
           "pulse_max_us": 2500,
@@ -155,7 +155,7 @@
         "elbow": {
           "min_angle": 45.0,
           "max_angle": 135.0,
-          "rest_angle": 135.0,
+          "rest_angle": 45.0,
           "actuation_range": 180,
           "pulse_min_us": 500,
           "pulse_max_us": 2500,
