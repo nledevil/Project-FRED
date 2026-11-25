@@ -16,6 +16,8 @@ more importantly, when it must not:
   * while it plays he is still *thinking*, not answering: the chest HUD's
     THINKING state survives it, and comes straight back when it ends
   * earcon_after = 0 fires it at once; voice.earcon = false turns it off
+  * a wait that runs on STILL_AFTER past the filler gets one "Still
+    thinking."-style line, once, and never without a filler before it
 
 Driven with a fake Sound (records what was played, "plays" for 50 ms), a fake
 brain (sleeps, then emits), and a servo-less controller — no microphone, no
@@ -225,6 +227,37 @@ def main() -> int:
     a2.converse("q", source="voice")
     check("no TTS for the earcon: the answer still comes, on the cold-start pad",
           s2.played == [("/fake/Here is the answer..wav", True)], str(s2.played))
+
+    print("a long wait: the filler, one 'still thinking', then the answer")
+    A.fillers.STILL_AFTER = 0.2
+    still = {f"/fake/{x}.wav" for x in A.fillers.LINES["still"]}
+    a, s = make(earcon_after=0.0, delay=1.0)
+    a.converse("why is the sky blue", source="voice")
+    paths = [p for p, _ in s.played]
+    check("filler, still line, answer — in that order",
+          len(paths) == 3 and paths[1] in still and paths[2] == "/fake/Here is the answer..wav",
+          str(paths))
+    check("he was thinking, not speaking, through the still line",
+          s.thinking_seen.get(paths[1]) == {True}, str(s.thinking_seen.get(paths[1])))
+    check("...and after it", a.brain.before_answer == (False, True), str(a.brain.before_answer))
+    a, s = make(earcon_after=0.0, delay=2.0)
+    a.converse("why is the sky blue", source="voice")
+    check("only once, however long the wait",
+          sum(p in still for p, _ in s.played) == 1, str(s.played))
+    a, s = make(earcon_after=0.0, delay=0.15)
+    a.converse("what is a robot", source="voice")
+    check("a wait shorter than STILL_AFTER gets no still line",
+          not any(p in still for p, _ in s.played), str(s.played))
+    a, s = make(earcon_after=0.0, delay=1.0)
+    a.earcon = False
+    a.converse("slow one", source="voice")
+    check("earcon off: no still line either",
+          [p for p, _ in s.played] == ["/fake/Here is the answer..wav"], str(s.played))
+    a, s = make(earcon_after=0.0, delay=1.0)
+    threading.Timer(0.1, a.interrupt).start()
+    a.converse("long question", source="voice")
+    check("a barge-in after the filler stops the still line",
+          not any(p in still for p, _ in s.played), str(s.played))
 
     print()
     if FAILURES:

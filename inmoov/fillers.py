@@ -15,6 +15,8 @@ So the line is picked from what was asked, before any model has seen it:
   create  a picture                    "Ooh, let me get my paints."
   think   why / how / explain / maths  "Hmm, let me think."
   chat    everything else              "Umm..."            only after CHAT_DELAY of silence
+  still   (never picked from text)     "Still thinking."   once, STILL_AFTER after a filler
+                                                           ended with still no answer
 
 Chit-chat waits: a fast answer is its own signal, and a filler in front of it
 is the awkward case this module exists to fix. If the answer is slow anyway he
@@ -34,6 +36,11 @@ import re
 # Seconds of silence each kind waits before its line, on top of the panel's
 # earcon_after. Only chat waits; for the rest the wait is known to be long.
 CHAT_DELAY = 0.7
+# Seconds of silence after a filler *ends* before the one "still working on it"
+# line. Covers the long waits — a cloud that connects and then says nothing
+# (up to the 8 s read timeout before the local brain takes over), a slow search
+# — where one "Hmm, let me think." and then dead air reads as being ignored.
+STILL_AFTER = 4.0
 DELAYS = {"lookup": 0.0, "look": 0.0, "self": 0.0, "create": 0.0,
           "think": 0.0, "chat": CHAT_DELAY}
 
@@ -44,6 +51,7 @@ LINES: dict[str, tuple[str, ...]] = {
     "create": ("Ooh, let me get my paints.", "Ooh, fun. One moment."),
     "think":  ("Hmm, let me think.", "Let me think about that.", "Good question. Hmm."),
     "chat":   ("Umm...", "Hmm...", "Well..."),
+    "still":  ("Still thinking.", "Almost there.", "Hang on, still working on it."),
 }
 
 # Tools the model can start mid-turn, and the kind of wait each one means.

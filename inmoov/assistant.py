@@ -545,11 +545,13 @@ class Assistant:
 
         Returns ``(path, pondered)``: the clip (None when the renderer finished
         with nothing), and whether a filler was played first. At most two per
-        turn (see _on_thinking), never when a barge-in has already cut the turn short, and never
+        turn (see _on_thinking) plus one "Still thinking." when the wait runs
+        on STILL_AFTER past the last of them, never when a barge-in has already cut the turn short, and never
         for a turn no model is answering (``_earcon_due`` stays 0 for those:
         matched commands, greetings, the wake "Yes?").
         """
         pondered = False
+        last_end = 0.0          # when the last filler finished, 0 = none yet
         while True:
             try:
                 return rendered.get(timeout=0.05), pondered
@@ -558,13 +560,27 @@ class Assistant:
             if self._interrupt.is_set():
                 return None, pondered
             due = self._earcon_due
-            if not due or time.monotonic() < due:
+            now = time.monotonic()
+            if not due:
+                # A filler has played and the answer is still not here: one
+                # "Still thinking." after STILL_AFTER more seconds of silence,
+                # then nothing more — the next sound is the answer (or, when
+                # the cloud has died, the local brain saying so).
+                if (last_end and now - last_end >= fillers.STILL_AFTER
+                        and "still" not in self._fillers_played):
+                    self._fillers_played.append("still")
+                    self._earcon_line, self._earcon_kind = self._picker.line("still"), "still"
+                    pondered = self._ponder() or pondered
+                continue
+            if now < due:
                 continue
             self._earcon_due = 0.0
             # Recorded before playing, so a tool starting meanwhile cannot
             # queue the same kind again (see _on_thinking).
             self._fillers_played.append(self._earcon_kind or "think")
-            pondered = self._ponder() or pondered
+            if self._ponder():
+                pondered = True
+                last_end = time.monotonic()
 
     def _ponder(self) -> bool:
         """Play the earcon, jaw and all, leaving him *thinking*: the chest HUD

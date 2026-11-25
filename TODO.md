@@ -235,7 +235,12 @@ prompt, 24 tools, nine event questions):
   The losers were removed 2026-11-17.
 - [ ] Listen to him offline for a few days before 12/9: Admin → brain
       backend "local", ask the event questions, then back to "auto".
-- [ ] Watch for GPU contention with FLUX painting (both on the Arc).
+- [x] GPU contention with FLUX painting, measured 2026-11-17 (painting while
+      the offline brain answers, both on the Arc): brain first token 0.09 s ->
+      0.16-0.37 s, 40 -> 20-27 tok/s (still ~7x faster than he speaks);
+      picture 8.9 s -> 10.6 s; no out-of-memory with two OV pipelines loaded.
+      No fix needed. Only matters offline: with the cloud up the brain is not
+      on the GPU.
 - [ ] Our own OpenVINO conversion of qwen2.5-3b never stops generating
       (runs past end of turn) — unexplained, unneeded.
 
@@ -261,8 +266,10 @@ events, so the 8 s read timeout has ~8x headroom. Test:
       `cloud_down` in field-test health rows. Test: `tools/test_netwatch.py`.
       An outage that starts between checks still costs one question the
       2.5-8 s timeout.
-- [ ] The 8 s case gets one filler then silence; a second "still thinking"
-      line at ~4 s would cover it.
+- [x] The 8 s case got one filler then silence. Now (2026-11-17) a wait that
+      runs `fillers.STILL_AFTER` (4 s) past the last filler gets one "Still
+      thinking." / "Almost there." / "Hang on, still working on it.", once a
+      turn, never without a filler first. Test: `tools/test_thinking_earcon.py`.
 
 ## Field test at the 2026-12-09 STEM event
 
@@ -279,8 +286,10 @@ Report: `venv/bin/python tools/fieldtest_report.py --date 2026-12-09`
 (or point it at the ⬇ bundle zip). Tests: tools/test_fieldlog.py.
 
 Day of:
-- [ ] Ryan: decide on audio capture (WAVs of children's voices) — only with the
-      school's OK / a sign. The turn log alone answers most questions.
+- [x] Ryan: decide on audio capture (WAVs of children's voices) — decided yes
+      2026-11-17; `voice.capture.enabled` on (logs/utterances, 12 s each, 300
+      newest kept, only what passes the wake gate). Earlier note: with the
+      school's OK / a sign. After the event: re-bench wake + ASR on the clips.
 - [ ] Before doors: Event mode on, Field test on, a 📝 note with the room and setup
       ("gym, ~200 kids, robot on stage left, hotspot uplink").
 - [ ] During: 👎 every awkward/wrong answer with a 3-word why; 📝 when the room
