@@ -107,6 +107,12 @@
              font-variant-numeric:tabular-nums; justify-content:start; }
   .pjoints .hd { text-transform:uppercase; font-size:11px; letter-spacing:.05em; }
   .pjoints .chg { color:var(--warn); }
+  .phere { font-size:11px; font-weight:700; color:var(--ok, #3fb950); border:1px solid currentColor;
+           border-radius:999px; padding:1px 8px; }
+  .proute { display:grid; grid-template-columns:auto 1fr; gap:6px 10px; align-items:start;
+            font-size:12.5px; color:var(--mut); margin:8px 0 2px 4px; max-width:640px; }
+  .proute textarea { width:100%; min-height:3.4em; font:12.5px ui-monospace, monospace;
+                     box-sizing:border-box; }
   #poseParts label { display:flex; align-items:center; gap:6px; margin-right:14px; }
   @media (max-width:600px) { .strow { grid-template-columns:54px 1fr; }
                              .strow .det { grid-column:2; } }
@@ -605,6 +611,14 @@
        if the range is later recalibrated to 60&ndash;130 the same pose plays at 120&deg;. A pose
        saved against an older calibration is marked <b>recalibrated</b>; open it to see each
        joint's saved angle beside the one it plays at now.
+       <br><br><b>Routes</b> keep the arms out of each other's way. Open a pose to give it one:
+       a pose to <b>pass through</b> on the way in or out (e.g. arms hanging clear), and the
+       order to <b>leave</b> and <b>enter</b> it in &mdash; one stage per line, each naming
+       parts (right_arm, left_hand) or joints (r_shoulder), run one after another. Joints no
+       stage names move last, together. Leaving works only when he is really in the pose
+       (marked <b>he is here</b>: every joint within a few degrees). A staged move with an arm
+       joint switched off is refused rather than done without it. <b>Plan</b> shows the stages
+       without moving.
        <br><br><b>Go</b> glides every joint in the pose there at once, arriving together &mdash;
        slower than the glide time if a joint has far to go. It never switches an arm joint on:
        a joint that is off is skipped (switch it on from <b>Arm servos</b> first). Kill, Esc,
@@ -2182,13 +2196,28 @@ function renderPoses(d) {
           <span class="${j.drifted ? 'chg' : ''}">${j.known ? `${j.now_deg}&deg;
             <small>(${j.now_min}&ndash;${j.now_max})</small>` : 'not connected'}</span>
           <span>${j.pct}%</span>`).join('') + '</div>';
+      const r = p.route || {}, lines = st => (st || []).map(x => x.join(', ')).join('\n');
+      const vias = d.poses.filter(q => q.name !== p.name && !(q.route && q.route.via));
+      joints += `<div class="proute">
+        <b>Pass through</b>
+        <select id="prVia${i}"><option value="">(nothing &mdash; go straight)</option>
+          ${vias.map(q => `<option ${r.via === q.name ? 'selected' : ''}>${esc(q.name)}</option>`).join('')}</select>
+        <b>Leave in order</b>
+        <textarea id="prLeave${i}" placeholder="one stage per line, e.g.&#10;right_arm&#10;left_arm, left_hand">${esc(lines(r.leave))}</textarea>
+        <b>Enter in order</b>
+        <textarea id="prEnter${i}" placeholder="e.g.&#10;left_hand, left_arm&#10;r_shoulder, r_shoulder_rotate&#10;right_arm">${esc(lines(r.enter))}</textarea>
+        <span></span><span><button onclick="saveRoute(${i})">Save route</button>
+          <button onclick="planPose(${i})">Plan</button></span></div>`;
     }
     return `<div class="pose"><div class="ph">
         <b onclick="togglePose(${i})">${POSE_OPEN.has(p.name) ? '&#9662;' : '&#9656;'} ${esc(p.name)}</b>
         ${p.drifted ? '<span class="pdrift">recalibrated</span>' : ''}
+        ${d.where === p.name ? '<span class="phere" title="every joint is within a few degrees of this pose">he is here</span>' : ''}
+        ${p.route ? `<span class="pmeta" title="moves in stages to keep the arms apart">&#8618; staged${p.route.via ? ' via ' + esc(p.route.via) : ''}</span>` : ''}
         <span class="pmeta">${esc(parts)} &middot; ${p.joints.length} joints &middot; ${esc(when)}</span>
         <span class="grow"></span>
         <button class="primary" onclick="goPose(${i})">&#9654; Go</button>
+        <button onclick="planPose(${i})" title="Show the stages a Go would take from here, without moving">Plan</button>
         <button onclick="resavePose(${i})" title="Save where the same parts are now, over this pose">Update</button>
         <button onclick="deletePose(${i})">Delete</button>
       </div>${joints}</div>`;
@@ -2232,7 +2261,33 @@ async function goPose(i) {
   if (skipped.length) msg += ` — ${skipped.length} skipped (${Object.values(r.skipped)[0]})`;
   if (r.audit) msg += ' — audit mode, nothing moved';
   if (r.tracking_stopped) msg += ' — face tracking off';
+  if (r.legs) msg += ` — ${r.legs.reduce((n, l) => n + l.stages.length, 0)} stages` +
+                     (r.legs.length > 1 ? ` via ${r.legs.slice(0, -1).map(l => l.pose).join(', ')}` : '');
   toast(msg, r.interrupted || skipped.length > 0);
+  loadPoses();
+}
+function stageLines(el) {
+  return el.value.split('\n').map(x => x.trim()).filter(Boolean);
+}
+async function saveRoute(i) {
+  const name = POSES[i].name;
+  const r = await api('/api/poses/route', {name,
+    via: document.getElementById('prVia' + i).value || null,
+    leave: stageLines(document.getElementById('prLeave' + i)),
+    enter: stageLines(document.getElementById('prEnter' + i))});
+  if (r.error) { toast(r.error, true); renderPoses(r); return; }
+  renderPoses(r);
+  toast(`Route for "${name}" saved`);
+}
+async function planPose(i) {
+  const name = POSES[i].name;
+  const r = await api('/api/poses/plan?name=' + encodeURIComponent(name));
+  if (r.error) { toast(r.error, true); return; }
+  let n = 0;
+  const text = r.legs.map(l => `to "${l.pose}":\n` +
+    l.stages.map(s => `  ${++n}. ${s.join(', ')}`).join('\n')).join('\n');
+  alert(`From ${r.where ? `"${r.where}"` : 'where he is (no saved pose)'} to "${name}"` +
+        `, nothing moving yet:\n\n${text}`);
 }
 async function deletePose(i) {
   const name = POSES[i].name;

@@ -1717,8 +1717,35 @@ def api_poses_go():
         with _lock:
             result = _poses.go(name, seconds)
     except PoseError as e:
-        return jsonify({"error": str(e)}), 404
+        # Gone (404), or a staged move refused because a joint is off (409).
+        return jsonify({"error": str(e)}), 404 if "no pose called" in str(e) else 409
     return jsonify({**result, "tracking_stopped": stopped, "audit": _audit_mode})
+
+
+@app.get("/api/poses/plan")
+@protected
+def api_poses_plan():
+    """The legs and stages a Go to ?name= would take from where FRED is now,
+    without moving anything."""
+    name = request.args.get("name", "")
+    try:
+        return jsonify({"pose": name, "where": _poses.where(), "legs": _poses.plan(name)})
+    except PoseError as e:
+        return jsonify({"error": str(e)}), 404
+
+
+@app.post("/api/poses/route")
+@protected
+def api_poses_route():
+    """Set a pose's route: {"name", "via"?, "enter"?: [stage...], "leave"?:
+    [stage...]}, a stage being a list of parts/joints or one comma-separated
+    string. All empty clears it. See inmoov/poses.py."""
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify(_poses.set_route(str(data.get("name") or ""), data.get("via"),
+                                        data.get("enter"), data.get("leave")))
+    except PoseError as e:
+        return jsonify({"error": str(e), **_poses.describe()}), 409
 
 
 @app.post("/api/poses/delete")

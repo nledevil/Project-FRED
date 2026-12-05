@@ -112,6 +112,12 @@ def main() -> int:
     check("a joint that never moved is left out, and said so", r["unknown"] == ["jaw"])
     r = p.save("hand", ["left_hand"])
     check("fingers are the hand, not the arm", r["joints"] == ["left_index"], str(r))
+    # The real boards name joints "l_elbow" (servo_boards.SIDES). Until
+    # 2026-12-05 part_of knew only "left_elbow", so no arm or hand on the robot
+    # could be saved at all, and this fake (long names) hid it.
+    check("the boards' short names belong to their parts",
+          [pm.part_of(n, set()) for n in ("l_elbow", "r_wrist", "l_pinky", "r_thumb")]
+          == ["left_arm", "right_arm", "left_hand", "right_hand"])
     for label, args in (("a duplicate name is refused", ("look", ["head"])),
                         ("an empty name is refused", ("  ", ["head"])),
                         ("no parts is refused", ("x", []))):
@@ -165,6 +171,92 @@ def main() -> int:
           f"{len(arms.sent)} steps")
     check("...and cuts the pulse that step put back", arms.relaxed == ["left_elbow"],
           str(arms.relaxed))
+
+    print("routes keep the arms apart")
+    p, head, arms = fresh(live=("left_elbow", "left_index", "right_elbow"))
+    nap = lambda s: None
+    arms.at.update(left_elbow=140.0, left_index=170.0, right_elbow=135.0)
+    p.save("storage", ["left_arm", "left_hand", "right_arm"])
+    arms.at.update(left_elbow=70.0, left_index=90.0, right_elbow=45.0)
+    p.save("clear", ["left_arm", "left_hand", "right_arm"])
+    arms.at.update(left_elbow=100.0, right_elbow=90.0)
+    p.save("wave", ["left_arm", "right_arm"])
+    p.set_route("storage", via="clear", leave=[["right_arm"], ["left_arm"]],
+                enter=["left_arm, left_hand", "right_elbow"])
+    check("a route is kept and shown", p.describe()["poses"][1]["route"]["via"] == "clear")
+
+    arms.at.update(left_elbow=140.0, left_index=170.0, right_elbow=135.0)
+    check("knows he is in storage", p.where() == "storage")
+    arms.at["right_elbow"] = 132.0
+    check("...within a few degrees", p.where() == "storage")
+    arms.at["right_elbow"] = 120.0
+    check("...and not when a joint is well off", p.where() is None)
+    arms.at["right_elbow"] = 135.0
+
+    legs = p.plan("wave")
+    check("out of storage: through clear, right arm first",
+          [l["pose"] for l in legs] == ["clear", "wave"]
+          and legs[0]["stages"][:2] == [["right_elbow"], ["left_elbow"]], str(legs))
+    arms.sent.clear()
+    out = p.go("wave", seconds=0.5, sleep=nap)
+    first_left = next(i for i, s in enumerate(arms.sent) if "left_elbow" in s)
+    check("...the right arm has finished before the left one starts",
+          all("left_elbow" not in s for s in arms.sent[:first_left])
+          and arms.sent[first_left - 1]["right_elbow"] == 45.0, f"at step {first_left}")
+    check("...and he arrives", arms.at["left_elbow"] == 100.0 and arms.at["right_elbow"] == 90.0
+          and not out["interrupted"] and len(out["legs"]) == 2, str(out))
+    last_index = max(i for i, s in enumerate(arms.sent) if "left_index" in s)
+    check("leaving storage, no step moves both arms (wave itself is one stage)",
+          not any("left_elbow" in s and "right_elbow" in s
+                  for s in arms.sent[:last_index + 1]))
+
+    legs = p.plan("storage")
+    check("into storage: to clear first, then left arm and hand, then right",
+          [l["pose"] for l in legs] == ["clear", "storage"]
+          and legs[1]["stages"] == [["left_elbow", "left_index"], ["right_elbow"]], str(legs))
+    p.go("storage", seconds=0.5, sleep=nap)
+    check("...and he is in storage", p.where() == "storage")
+    p.go("clear", seconds=0.5, sleep=nap)
+    check("storage straight to its via: one leg, leave order kept",
+          arms.at["right_elbow"] == 45.0 and p.where() is None)
+
+    arms.at.update(left_elbow=140.0, left_index=170.0, right_elbow=135.0)
+    p.save("storage", ["left_arm", "left_hand", "right_arm"], overwrite=True)
+    check("Update keeps the route", p._load()["storage"].get("route", {}).get("via") == "clear")
+    p.set_route("storage")
+    check("an empty route clears it", "route" not in p._load()["storage"])
+    p.set_route("storage", via="clear", leave=[["right_arm"]])
+
+    for label, kw in (("a via that is not a pose is refused", {"via": "nowhere"}),
+                      ("a pose cannot be its own via", {"via": "storage"}),
+                      ("a stage naming nothing FRED has is refused", {"enter": [["tail"]]})):
+        try:
+            p.set_route("storage", **kw)
+            check(label, False)
+        except pm.PoseError:
+            check(label, True)
+    try:
+        p.set_route("clear", via="wave")
+        check("a pose another passes through cannot get a via", False)
+    except pm.PoseError:
+        check("a pose another passes through cannot get a via", True)
+    p.set_route("wave", via="clear")
+    try:
+        p.set_route("storage", via="wave")
+        check("a via with a via of its own is refused", False)
+    except pm.PoseError:
+        check("a via with a via of its own is refused", True)
+    p.set_route("wave")
+
+    arms.at.update(left_elbow=140.0, left_index=170.0, right_elbow=135.0)
+    arms.live.discard("left_index")
+    sent = len(arms.sent)
+    try:
+        p.go("wave", sleep=nap)
+        check("a staged move with a joint off is refused", False)
+    except pm.PoseError as e:
+        check("a staged move with a joint off is refused", "left_index" in str(e), str(e))
+    check("...before anything moves", len(arms.sent) == sent)
 
     print()
     if FAILURES:
