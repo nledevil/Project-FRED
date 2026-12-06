@@ -293,12 +293,13 @@ Settings: `around.*`. Tests: `tools/test_around_camera.py`.
 - [ ] Mount it; set `around.forward_deg` (stand in front of him: centre of the
       360 view should be you) and `around.mirror` (stand at his right: you should
       be under RIGHT).
-- [ ] Try it on the PanaCast's USB 3 hub (bus 4, `4-1`, 3 ports free). On
-      2026-12-05 it linked at USB 2 (480M) on hub `3-1` beside the three
-      RP2040s (arm boards + power board) — not the WiFi dongle (`3-3`) or the
-      reSpeaker (`3-2`), which have their own ports. `3-1` looks like the USB 2
-      half of the empty USB 3 hub `2-1`, so if it still links at 480M on bus 4,
-      it is the X5 or its cable, and ~140 Mbit/s fits USB 2 anyway.
+- [ ] Watch for voltage dips with the X5 on hub `3-1`, beside the three
+      RP2040s (arm boards + power board). It links at USB 2 (480M) there,
+      which is plenty (~140 Mbit/s), but it also charges from the port. The
+      PanaCast's hub (`4-1`) is NOT an option: the PanaCast is a power hog and
+      was given that hub alone because it dipped the voltage for everything
+      else (Ryan, 2026-12-05). The WiFi dongle (`3-3`) and reSpeaker (`3-2`)
+      have their own ports.
 - [ ] Does it come up in webcam mode by itself after a power cycle?
 - [ ] Next: obstacles all round from the panorama (floor-level, before backing
       up or turning), "is anyone behind me" as a check the cart asks itself, arm
