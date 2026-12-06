@@ -188,7 +188,29 @@
      rest of the page around. */
   .cam-view img { width:100%; height:auto; max-height:48vh; object-fit:contain; display:block; }
   @media (max-width:699px) { .cam-view img { max-height:58vh; } }
+  /* display:block above beats the hidden attribute; a hidden feed must not
+     keep its box (it sat beside the 360 viewer as a broken-image icon). */
+  .cam-view img[hidden] { display:none; }
   .cam-msg { color:var(--mut); font-size:13px; padding:48px 20px; text-align:center; }
+  /* The 360 viewer: a WebGL window onto the panorama, dragged to look round. */
+  #pano { position:relative; flex:1 1 100%; width:100%; aspect-ratio:16/9; max-height:48vh; }
+  @media (max-width:699px) { #pano { max-height:58vh; } }
+  #pano canvas { position:absolute; inset:0; width:100%; height:100%; display:block;
+                 cursor:grab; touch-action:none; outline:none; }
+  #pano canvas.dragging { cursor:grabbing; }
+  .pano-hud { position:absolute; left:0; right:0; bottom:0; display:flex; gap:8px;
+              align-items:center; justify-content:space-between; flex-wrap:wrap;
+              padding:8px 10px; pointer-events:none;
+              background:linear-gradient(transparent, rgba(0,0,0,.55)); }
+  .pano-hud button { pointer-events:auto; padding:4px 9px; font-size:12px;
+                     background:rgba(20,20,20,.7); }
+  .pano-btns { display:flex; gap:6px; flex-wrap:wrap; }
+  .pano-dir { color:#fff; font-weight:700; font-size:13px; letter-spacing:.04em;
+              text-shadow:0 1px 3px #000; font-variant-numeric:tabular-nums; }
+  .pano-wait { position:absolute; inset:0; display:flex; align-items:center;
+               justify-content:center; color:var(--mut); font-size:13px; pointer-events:none; }
+  .pano-wait[hidden] { display:none; }
+  body.theater .cam .cam-view #pano { aspect-ratio:auto; height:100%; max-height:none; }
   .cam-ctls { display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-top:14px; }
   .cam-ctls label { color:var(--mut); font-size:12px; text-transform:uppercase;
                     letter-spacing:.05em; display:flex; align-items:center; gap:7px; }
@@ -390,6 +412,8 @@
                   title="The camera in FRED's head — it moves as he looks around">👁 Head</button>
           <button id="srcWide" onclick="setCamSource('wide')" disabled
                   title="The wide camera on the chest">🌐 Wide 180°</button>
+          <button id="srcAround" onclick="setCamSource('around')" disabled
+                  title="The 360 camera on the pole behind him">🔄 360°</button>
         </span>
         <button id="trackBtn" onclick="toggleTrack()" disabled
                 title="Face tracking (not yet connected)">◎ Track face</button>
@@ -398,6 +422,21 @@
       </div>
       <div class="cam-view">
         <img id="camImg" alt="live camera feed" hidden>
+        <div id="pano" hidden>
+          <canvas id="panoCanvas" tabindex="0"
+                  title="Drag to look around · scroll or pinch to zoom · double-click for his front"></canvas>
+          <div class="pano-hud">
+            <span class="pano-dir" id="panoDir">FRONT</span>
+            <span class="pano-btns">
+              <button onclick="panoFace(-90)" title="Look to his left">◀ Left</button>
+              <button onclick="panoFace(0)" title="Look where he faces">Front</button>
+              <button onclick="panoFace(90)" title="Look to his right">Right ▶</button>
+              <button onclick="panoFace(180)" title="Look behind him">Behind</button>
+              <button id="panoFlatBtn" onclick="panoToggleFlat()" title="Show the whole circle at once">⇔ Flat</button>
+            </span>
+          </div>
+          <div class="pano-wait" id="panoWait">Opening the 360 camera…</div>
+        </div>
         <div class="cam-msg" id="camMsg">Camera off</div>
         <div class="track-ov" id="trackOv">
           <div class="tlabel">◎ Searching…</div>
@@ -833,7 +872,16 @@ function syncLedToCam(on) {
 // the second, so switching source hides them rather than leaving dead controls.
 let CAM_ON = false;
 let CAM_SRC = 'head';
-const CAM_URL = {head: '/camera/stream', wide: '/camera/wide/stream'};
+const CAM_URL = {head: '/camera/stream', wide: '/camera/wide/stream',
+                 around: '/camera/around/stream'};
+const CAM_NAME = {head: 'Camera', wide: 'Wide camera', around: '360 camera'};
+
+function aroundOk() {
+  // Plugged in is enough: the 360 camera opens itself when the feed is asked
+  // for, and closes again a minute after the last viewer.
+  const a = STATE && STATE.around;
+  return !!(a && a.enabled && a.available && a.present);
+}
 
 function wideOk() {
   // Only "running" will do: available() is true whenever OpenCV loaded, and the
@@ -853,9 +901,10 @@ function setCamSource(src) {
 }
 
 function applyCamSource() {
-  const wide = CAM_SRC === 'wide';
-  document.getElementById('srcHead').classList.toggle('on', !wide);
-  document.getElementById('srcWide').classList.toggle('on', wide);
+  const wide = CAM_SRC !== 'head';     // either fixed camera: no focus, no tracking
+  document.getElementById('srcHead').classList.toggle('on', CAM_SRC === 'head');
+  document.getElementById('srcWide').classList.toggle('on', CAM_SRC === 'wide');
+  document.getElementById('srcAround').classList.toggle('on', CAM_SRC === 'around');
   // Focus/lens/flip drive the head camera through /api/camera. The wide camera
   // is a fixed USB device with none of those, so the whole row goes.
   document.getElementById('camCtls').style.display = wide ? 'none' : '';
@@ -865,8 +914,7 @@ function applyCamSource() {
     tb.title = 'Face tracking follows the head camera — it is the one that moves';
     if (TRACK_ON) toggleTrack();       // tracking a feed we are no longer showing
   }
-  if (!CAM_ON) document.getElementById('camMsg').textContent =
-    wide ? 'Wide camera off' : 'Camera off';
+  if (!CAM_ON) document.getElementById('camMsg').textContent = CAM_NAME[CAM_SRC] + ' off';
 }
 
 // A camera that opens and then delivers nothing looks identical to a dead one
@@ -924,13 +972,21 @@ function initCam() {
              : 'Wide camera unavailable: '
                + (((STATE && STATE.spotter) || {}).error || 'not running');
   showWideTrouble();
+  const sa = document.getElementById('srcAround');
+  const ar = (STATE && STATE.around) || {};
+  sa.disabled = !aroundOk();
+  sa.title = aroundOk() ? 'The 360 camera on the pole behind him — everything around him'
+             : '360 camera unavailable: ' + (!ar.enabled ? 'switched off in settings'
+                                             : !ar.present ? 'not plugged in'
+                                             : (ar.error || 'no OpenCV'));
   // The wide camera going away underneath us — the USB
   // lead pulled — must not strand the panel on a feed that will never arrive.
   // Before anything below reads CAM_SRC, because this can change it.
   if (CAM_SRC === 'wide' && !wideOk()) setCamSource('head');
-  const wide = CAM_SRC === 'wide';
+  if (CAM_SRC === 'around' && !aroundOk()) setCamSource('head');
+  const wide = CAM_SRC !== 'head';
   const st = document.getElementById('camState');
-  const usable = wide ? wideOk() : ok;
+  const usable = CAM_SRC === 'wide' ? wideOk() : CAM_SRC === 'around' ? aroundOk() : ok;
   st.textContent = usable ? 'READY' : 'NONE';
   st.className = 'badge ' + (usable ? 'live' : 'mock');
   document.getElementById('camBtn').disabled = !usable;
@@ -979,13 +1035,20 @@ function onFlip() {
 }
 function toggleCam() { CAM_ON ? stopCam() : startCam(); }
 function startCam() {
-  const wide = CAM_SRC === 'wide';
+  const wide = CAM_SRC !== 'head';   // the red eye is for the head camera only
   const img = document.getElementById('camImg');
-  img.onerror = () => { document.getElementById('camMsg').textContent = 'Stream error'; stopCam(); };
-  img.src = CAM_URL[CAM_SRC] + '?t=' + performance.now();  // cache-bust so it (re)connects
-  img.hidden = false;
+  // The 360 camera gets the look-around viewer. Without WebGL it falls back
+  // to the flat panorama in the <img>, with the directions drawn in.
+  const pano = CAM_SRC === 'around' && startPano();
+  if (!pano) {
+    img.onerror = () => { document.getElementById('camMsg').textContent = 'Stream error'; stopCam(); };
+    img.src = CAM_URL[CAM_SRC] + (CAM_SRC === 'around' ? '?labels=1&' : '?')
+              + 't=' + performance.now();  // cache-bust so it (re)connects
+    img.hidden = false;
+  }
   document.getElementById('camMsg').style.display = 'none';
-  document.getElementById('camBtn').textContent = wide ? '⏹ Stop wide' : '⏹ Stop camera';
+  document.getElementById('camBtn').textContent =
+    {head: '⏹ Stop camera', wide: '⏹ Stop wide', around: '⏹ Stop 360'}[CAM_SRC];
   // The red eye is a privacy light for the camera in his HEAD. The wide camera
   // is on the chest and does not turn it on — a status light that means two
   // different things means nothing.
@@ -993,17 +1056,270 @@ function startCam() {
   CAM_ON = true;
 }
 function stopCam() {
-  const wide = CAM_SRC === 'wide';
+  const wide = CAM_SRC !== 'head';   // the red eye is for the head camera only
   const img = document.getElementById('camImg');
   img.onerror = null;              // avoid the blank-src triggering our error handler
   img.src = '';                    // disconnect -> server releases the camera
   img.hidden = true;
+  stopPano();
   const msg = document.getElementById('camMsg');
-  msg.style.display = ''; msg.textContent = wide ? 'Wide camera off' : 'Camera off';
-  document.getElementById('camBtn').textContent = wide ? '▶ Start wide' : '▶ Start camera';
+  msg.style.display = ''; msg.textContent = CAM_NAME[CAM_SRC] + ' off';
+  document.getElementById('camBtn').textContent =
+    {head: '▶ Start camera', wide: '▶ Start wide', around: '▶ Start 360'}[CAM_SRC];
   if (!wide) syncLedToCam(false);              // physical LED follows (if enabled)
   CAM_ON = false;
   if (TRACK_ON) toggleTrack();       // tracking makes no sense without the feed
+}
+
+// ---- 360 viewer ---------------------------------------------------------
+// The X5's panorama arrives as MJPEG with his front in the middle. A WebGL
+// fragment shader turns each screen pixel into a direction (yaw/pitch/zoom
+// from dragging) and samples the panorama there — a window you look round
+// with, rather than a stretched strip. The stream is read with fetch() and
+// each JPEG decoded with createImageBitmap, because painting an MJPEG <img>
+// into WebGL depends on the browser; this does not.
+const PANO = {gl: null, prog: null, tex: null, u: {}, yaw: 0, pitch: 0, fov: 90,
+              flat: false, abort: null, frames: 0, decoding: false, raf: 0,
+              aim: null, pointers: new Map(), pinch: 0};
+
+const PANO_VS = `attribute vec2 a; varying vec2 p;
+void main(){ p = a; gl_Position = vec4(a, 0.0, 1.0); }`;
+const PANO_FS = `precision highp float;
+varying vec2 p; uniform sampler2D tex; uniform vec2 res;
+uniform float yaw, pitch, tanHalf, flatView;   // 'flat' is reserved in GLSL
+const float PI = 3.14159265;
+void main(){
+  float aspect = res.x / res.y;
+  vec2 uv;
+  if (flatView > 0.5) {
+    // The whole circle at once, his front in the middle, letterboxed 2:1.
+    vec2 q = p;
+    if (aspect > 2.0) q.x *= aspect / 2.0; else q.y *= 2.0 / aspect;
+    if (abs(q.y) > 1.0 || abs(q.x) > 1.0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    uv = vec2(q.x * 0.5 + 0.5 + yaw / (2.0 * PI), 0.5 - q.y * 0.5);
+  } else {
+    vec3 d = normalize(vec3(p.x * tanHalf * aspect, p.y * tanHalf, 1.0));
+    float cp = cos(pitch), sp = sin(pitch);
+    d = vec3(d.x, d.y * cp + d.z * sp, -d.y * sp + d.z * cp);     // look up/down
+    float cy = cos(yaw), sy = sin(yaw);
+    d = vec3(d.x * cy + d.z * sy, d.y, -d.x * sy + d.z * cy);     // look round
+    uv = vec2(atan(d.x, d.z) / (2.0 * PI) + 0.5,
+              0.5 - asin(clamp(d.y, -1.0, 1.0)) / PI);
+  }
+  gl_FragColor = texture2D(tex, vec2(fract(uv.x), clamp(uv.y, 0.0, 1.0)));
+}`;
+
+function panoInit() {
+  if (PANO.gl) return true;
+  const c = document.getElementById('panoCanvas');
+  const gl = c.getContext('webgl', {antialias: false, preserveDrawingBuffer: false});
+  if (!gl) return false;
+  const sh = (type, src) => {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  try {
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, PANO_VS));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, PANO_FS));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+    gl.useProgram(prog);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const a = gl.getAttribLocation(prog, 'a');
+    gl.enableVertexAttribArray(a);
+    gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    // Wrapping is done in the shader (fract), so any size works in WebGL 1.
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    for (const n of ['res', 'yaw', 'pitch', 'tanHalf', 'flatView']) PANO.u[n] = gl.getUniformLocation(prog, n);
+    Object.assign(PANO, {gl, prog, tex});
+  } catch (e) {
+    console.warn('360 viewer: WebGL setup failed', e);
+    return false;
+  }
+  panoBindInput(c);
+  new ResizeObserver(panoDraw).observe(c);
+  return true;
+}
+
+function panoDraw() {
+  if (PANO.raf) return;
+  PANO.raf = requestAnimationFrame(() => {
+    PANO.raf = 0;
+    const {gl, u} = PANO;
+    if (!gl) return;
+    const c = gl.canvas;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(c.clientWidth * dpr));
+    const h = Math.max(1, Math.round(c.clientHeight * dpr));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    if (PANO.aim !== null) {           // glide toward a button's direction
+      let d = ((PANO.aim - PANO.yaw + 540) % 360) - 180;
+      if (Math.abs(d) < 0.5) { PANO.yaw = PANO.aim; PANO.aim = null; }
+      else { PANO.yaw += d * 0.18; panoDraw(); }
+      PANO.pitch *= 0.82;
+    }
+    gl.viewport(0, 0, w, h);
+    gl.uniform2f(u.res, w, h);
+    gl.uniform1f(u.yaw, PANO.yaw * Math.PI / 180);
+    gl.uniform1f(u.pitch, PANO.pitch * Math.PI / 180);
+    gl.uniform1f(u.tanHalf, Math.tan(PANO.fov * Math.PI / 360));
+    gl.uniform1f(u.flatView, PANO.flat ? 1 : 0);
+    if (PANO.frames) gl.drawArrays(gl.TRIANGLES, 0, 3);
+    panoHud();
+  });
+}
+
+function panoHud() {
+  const y = ((Math.round(PANO.yaw) % 360) + 540) % 360 - 180;   // -180..180, + is his right
+  const names = [[0, 'FRONT'], [90, 'RIGHT'], [180, 'BEHIND'], [-180, 'BEHIND'], [-90, 'LEFT']];
+  const [at, name] = names.reduce((b, n) => Math.abs(y - n[0]) < Math.abs(y - b[0]) ? n : b);
+  const off = y - at;
+  document.getElementById('panoDir').textContent = PANO.flat ? 'ALL ROUND'
+    : name + (Math.abs(off) >= 5 ? ` · ${Math.abs(off)}° ${off > 0 ? 'right' : 'left'}` : '');
+}
+
+function panoFace(deg) { PANO.flat = false; panoFlatLabel(); PANO.aim = deg; panoDraw(); }
+function panoToggleFlat() { PANO.flat = !PANO.flat; PANO.aim = null; panoFlatLabel(); panoDraw(); }
+function panoFlatLabel() {
+  document.getElementById('panoFlatBtn').textContent = PANO.flat ? '◎ Look round' : '⇔ Flat';
+}
+
+function panoBindInput(c) {
+  const turn = (dx, dy) => {
+    // A drag across the whole canvas turns by about one field of view.
+    const per = (PANO.flat ? 360 : PANO.fov) / Math.max(c.clientWidth, 1);
+    PANO.yaw -= dx * per;
+    if (!PANO.flat) PANO.pitch = Math.max(-85, Math.min(85, PANO.pitch + dy * per));
+    PANO.aim = null;
+    panoDraw();
+  };
+  const zoom = f => { PANO.fov = Math.max(30, Math.min(110, PANO.fov * f)); panoDraw(); };
+  c.addEventListener('pointerdown', e => {
+    c.setPointerCapture(e.pointerId);
+    PANO.pointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
+    c.classList.add('dragging');
+  });
+  c.addEventListener('pointermove', e => {
+    const prev = PANO.pointers.get(e.pointerId);
+    if (!prev) return;
+    const now = {x: e.clientX, y: e.clientY};
+    PANO.pointers.set(e.pointerId, now);
+    if (PANO.pointers.size === 2) {         // pinch to zoom
+      const [a, b] = [...PANO.pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (PANO.pinch) zoom(PANO.pinch / dist);
+      PANO.pinch = dist;
+    } else {
+      turn(now.x - prev.x, now.y - prev.y);
+    }
+  });
+  const up = e => {
+    PANO.pointers.delete(e.pointerId);
+    if (PANO.pointers.size < 2) PANO.pinch = 0;
+    if (!PANO.pointers.size) c.classList.remove('dragging');
+  };
+  c.addEventListener('pointerup', up);
+  c.addEventListener('pointercancel', up);
+  c.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(e.deltaY * 0.001)); },
+                     {passive: false});
+  c.addEventListener('dblclick', () => { PANO.fov = 90; panoFace(0); });
+  c.addEventListener('keydown', e => {
+    const k = {ArrowLeft: [-10, 0], ArrowRight: [10, 0], ArrowUp: [0, 10], ArrowDown: [0, -10]}[e.key];
+    if (k) { e.preventDefault(); PANO.yaw += k[0]; PANO.pitch = Math.max(-85, Math.min(85, PANO.pitch + k[1])); PANO.aim = null; panoDraw(); }
+    else if (e.key === '+' || e.key === '=') zoom(0.85);
+    else if (e.key === '-') zoom(1 / 0.85);
+  });
+}
+
+// Read the MJPEG stream: "--frame / headers with Content-Length / blank line
+// / that many bytes". Only the newest frame is decoded; if decoding falls
+// behind, frames in between are skipped rather than queued.
+async function panoStream(signal) {
+  const r = await fetch(CAM_URL.around + '?t=' + performance.now(), {signal, cache: 'no-store'});
+  if (!r.ok || !r.body) {
+    let why = 'no stream';
+    try { why = (await r.json()).error || why; } catch (e) { /* not JSON */ }
+    throw new Error(why);
+  }
+  const reader = r.body.getReader();
+  const SEP = [13, 10, 13, 10];
+  let buf = new Uint8Array(0);
+  const find = (b, from) => {
+    for (let i = from; i + 3 < b.length; i++)
+      if (b[i] === 13 && b[i + 1] === 10 && b[i + 2] === 13 && b[i + 3] === 10) return i;
+    return -1;
+  };
+  const dec = new TextDecoder();
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (done) throw new Error('the stream ended');
+    const nb = new Uint8Array(buf.length + value.length);
+    nb.set(buf); nb.set(value, buf.length); buf = nb;
+    for (;;) {
+      const h = find(buf, 0);
+      if (h < 0) break;
+      const m = /Content-Length:\s*(\d+)/i.exec(dec.decode(buf.subarray(0, h)));
+      if (!m) { buf = buf.slice(h + SEP.length); continue; }
+      const start = h + SEP.length, end = start + parseInt(m[1], 10);
+      if (buf.length < end) break;
+      const jpeg = buf.slice(start, end);
+      buf = buf.slice(end);
+      if (!PANO.decoding) panoShow(jpeg);
+    }
+  }
+}
+
+async function panoShow(jpeg) {
+  PANO.decoding = true;
+  try {
+    const bmp = await createImageBitmap(new Blob([jpeg], {type: 'image/jpeg'}));
+    const {gl, tex} = PANO;
+    if (gl && PANO.abort) {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, bmp);
+      if (!PANO.frames++) document.getElementById('panoWait').hidden = true;
+      panoDraw();
+    }
+    bmp.close && bmp.close();
+  } catch (e) {
+    console.warn('360 viewer: bad frame', e);
+  } finally {
+    PANO.decoding = false;
+  }
+}
+
+function startPano() {
+  if (!window.createImageBitmap || !window.fetch) return false;
+  const box = document.getElementById('pano');
+  box.hidden = false;                       // must be laid out before WebGL sizes it
+  if (!panoInit()) { box.hidden = true; return false; }
+  PANO.frames = 0;
+  document.getElementById('panoWait').hidden = false;
+  document.getElementById('panoWait').textContent = 'Opening the 360 camera…';
+  PANO.abort = new AbortController();
+  const mine = PANO.abort;
+  panoStream(mine.signal).catch(e => {
+    if (mine.signal.aborted) return;        // we stopped it
+    stopCam();                              // after: it resets the message
+    document.getElementById('camMsg').textContent = '360 camera: ' + e.message;
+  });
+  panoHud();
+  panoDraw();
+  return true;
+}
+
+function stopPano() {
+  if (PANO.abort) { PANO.abort.abort(); PANO.abort = null; }
+  document.getElementById('pano').hidden = true;
 }
 
 // ---- face tracking (live) ----------------------------------------------

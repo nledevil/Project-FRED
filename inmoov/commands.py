@@ -759,7 +759,8 @@ def _shrink(jpeg: bytes, max_edge: int, quality: int) -> bytes:
 
 
 def capture_view(ctx, *, source: str = "eyes", max_edge: int = VIEW_MAX_EDGE,
-                 quality: int = VIEW_QUALITY) -> tuple[bytes | None, str]:
+                 quality: int = VIEW_QUALITY,
+                 facing: str | None = None) -> tuple[bytes | None, str]:
     """Grab one still for the vision model, from the eye or the wide camera.
 
     Returns ``(jpeg, "")`` on success or ``(None, reason)`` when there is no
@@ -776,7 +777,27 @@ def capture_view(ctx, *, source: str = "eyes", max_edge: int = VIEW_MAX_EDGE,
       is only usable **while the spotter is already running**: its snapshot()
       returns nothing when stopped, and starting it costs about four CPU cores
       — far too much to spend on one glance. So this never starts it.
+    * ``around`` — the 360 camera on the pole behind him. It opens itself on
+      demand (a second or so) and closes when idle. With no ``facing`` it is
+      the whole panorama, labelled FRONT/RIGHT/BEHIND/LEFT; with one it is a
+      normal-looking picture out that way — "behind" for "who's behind you?".
     """
+    if source == "around":
+        around = getattr(ctx, "around", None)
+        if around is None:
+            return None, "I don't have a camera that sees all the way around me."
+        try:
+            if not around.present():
+                return None, "My all-around camera isn't plugged in right now."
+            # A panorama is 2:1, so it gets more width than an eye-camera look
+            # would: at 1024 across, a person on the far side is a few pixels.
+            frame = around.view(facing, max_edge=max(max_edge, 1568), quality=quality)
+        except Exception as exc:  # noqa: BLE001 - a wedged sensor is a spoken answer
+            return None, f"I couldn't get a picture from my all-around camera: {exc}"
+        if not frame:
+            return None, "My all-around camera didn't give me a picture just then."
+        return frame, ""
+
     if source == "wide":
         spotter = getattr(ctx, "spotter", None)
         if spotter is None:
@@ -1286,14 +1307,24 @@ CLAUDE_TOOLS = [
         "sight, not proximity: read_sensors reports distances and movement in "
         "the dark, and answers 'did someone walk past?' better than looking.",
      "input_schema": {"type": "object", "properties": {
-         "camera": {"type": "string", "enum": ["eyes", "wide"],
+         "camera": {"type": "string", "enum": ["eyes", "wide", "around"],
                     "description":
                         "'eyes' (the default) is the camera in his head — it "
                         "sees whoever he is facing, and always works. 'wide' is "
                         "the camera on his chest, which takes in the whole room "
                         "at once: better for counting people or finding "
                         "something off to one side, but it only works when it "
-                        "is already running, and says so if it isn't."}}}},
+                        "is already running, and says so if it isn't. 'around' "
+                        "is the 360 camera above and behind him: it sees every "
+                        "direction at once, behind him included — use it for "
+                        "'who is behind you?', 'is anything around you?', or "
+                        "before backing up."},
+         "facing": {"type": "string", "enum": ["front", "right", "behind", "left"],
+                    "description":
+                        "Only with camera 'around': look one way instead of the "
+                        "whole circle — a normal-looking picture in that "
+                        "direction. Leave it out to see all the way round at "
+                        "once (labelled FRONT, RIGHT, BEHIND, LEFT)."}}}},
     {"name": "set_chest_display", "description":
         "Change what the screen in FRED's chest is showing, as part of an "
         "answer. Use it when the picture is the point — someone asks what else "

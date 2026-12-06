@@ -13,6 +13,7 @@ Works with no hardware (MOCK mode) and drives real servos once I2C is live.
 from __future__ import annotations
 
 import ipaddress
+import itertools
 import json
 import os
 import re
@@ -38,6 +39,7 @@ from inmoov.servo_boards import ServoBoards, ServoBoardError  # noqa: E402
 from inmoov.camera import Camera  # noqa: E402
 from inmoov.face_tracker import FaceTracker, TUNABLE  # noqa: E402
 from inmoov.wide_spotter import WideSpotter  # noqa: E402
+from inmoov.around_camera import AroundCamera  # noqa: E402
 from inmoov.assistant import Assistant, EARCON_AFTER  # noqa: E402
 from inmoov.brain import BACKENDS  # noqa: E402
 from inmoov import hotspot as hotspot_mod  # noqa: E402
@@ -189,6 +191,16 @@ _spotter = WideSpotter(log=lambda m: print(m, flush=True),
                        detect_width=int(_spot_cfg.get("detect_width", 1920)),
                        view_hz=float(_spot_cfg.get("view_hz", 10.0)),
                        view_width=int(_spot_cfg.get("view_width", 1280)))
+
+# The 360 camera (Insta360 X5) on its pole behind him. Opens on demand — a
+# viewer or a look — and closes when idle; see inmoov/around_camera.py.
+_around_cfg = _settings.get("around", {})
+_around = AroundCamera(device=str(_around_cfg.get("device", "Insta360")),
+                       forward_deg=float(_around_cfg.get("forward_deg", 0.0)),
+                       mirror=bool(_around_cfg.get("mirror", False)),
+                       idle_stop_s=float(_around_cfg.get("idle_stop_s", 60.0)),
+                       keep_running=bool(_around_cfg.get("keep_running", False)),
+                       log=lambda m: print(m, flush=True))
 
 
 def _bearing_hint():
@@ -417,6 +429,8 @@ _assistant.ctx.camera = _camera
 # is facing. Only usable while the spotter is already running — commands.py
 # never starts it, because that costs about four cores.
 _assistant.ctx.spotter = _spotter
+# And the 360 camera, for "what's behind you?". It opens itself on a look.
+_assistant.ctx.around = _around if _around_cfg.get("enabled", True) else None
 _assistant.ctx.event = _event
 # The chest screen, so Claude can put something on it as part of an answer.
 # Same object the admin dropdown drives, so the two never disagree about what
@@ -576,6 +590,7 @@ def _state() -> dict:
             "channels": channels, "camera": camera,
             "sound": sound, "led": _status_led.status(), "track": _tracker.status(),
             "spotter": _spotter.status(), "mic_doa": _mic_doa.status(),
+            "around": {**_around.status(), "enabled": bool(_around_cfg.get("enabled", True))},
             "diagnostic": _diagnostic.status(),
             "voice": _assistant.status(), "servos": servos, "settings": _settings,
             "audit": _audit_state(),
@@ -2549,6 +2564,73 @@ def wide_snapshot():
     frame = _spotter.snapshot()
     if not frame:
         return jsonify({"error": _spotter.last_error or "no frame"}), 503
+    return Response(frame, mimetype="image/jpeg")
+
+
+# The 360 camera's feed. Like the wide camera, not the head one: the red eye
+# is for the camera in his head and stays out of it.
+@app.get("/camera/around/stream")
+def around_stream():
+    """Live MJPEG of the X5's whole panorama, his front in the middle: plain
+    for the panel's 360 viewer, or ?labels=1 with FRONT/RIGHT/BEHIND/LEFT
+    drawn in for a flat view. Opens the camera if it is idle; it closes itself
+    after the last viewer."""
+    if not _around_cfg.get("enabled", True):
+        return jsonify({"error": "the 360 camera is switched off in settings"}), 503
+    try:
+        frames = _around.frames(labelled=request.args.get("labels") == "1")
+        first = next(frames)
+    except (RuntimeError, StopIteration) as e:
+        return jsonify({"error": str(e) or _around.last_error or "no frame"}), 503
+
+    def gen():
+        for frame in itertools.chain([first], frames):
+            yield (b"--frame\r\n"
+                   b"Content-Type: image/jpeg\r\n"
+                   b"Content-Length: " + str(len(frame)).encode() + b"\r\n\r\n"
+                   + frame + b"\r\n")
+
+    return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=frame")
+
+
+@app.get("/api/around/record")
+@protected
+def api_around_record_status():
+    """Where the 360 recording is: running, length, size, files, free disk."""
+    return jsonify(_around.recording_status())
+
+
+@app.post("/api/around/record")
+@protected
+def api_around_record():
+    """{"on": true|false} — start or stop recording the 360 camera (video and
+    the X5's own mic) to logs/recordings/. PIN-gated, unlike watching: this
+    keeps a video of everyone around him."""
+    data = request.get_json(silent=True) or {}
+    try:
+        if data.get("on"):
+            if not _around_cfg.get("enabled", True):
+                raise RuntimeError("the 360 camera is switched off in settings")
+            st = _around.start_recording()
+            _log.event(f"360 recording started: {st.get('files') or st.get('dir')}")
+        else:
+            st = _around.stop_recording()
+            _log.event(f"360 recording stopped: {st.get('seconds')} s, "
+                       f"{st.get('bytes', 0) // 1_000_000} MB")
+    except RuntimeError as e:
+        return jsonify({"error": str(e), **_around.recording_status()}), 409
+    return jsonify(st)
+
+
+@app.get("/camera/around/snapshot")
+def around_snapshot():
+    """One still: the whole panorama, or ?facing=front|right|behind|left."""
+    if not _around_cfg.get("enabled", True):
+        return jsonify({"error": "the 360 camera is switched off in settings"}), 503
+    facing = request.args.get("facing") or None
+    frame = _around.view(facing) if facing else _around.snapshot()
+    if not frame:
+        return jsonify({"error": _around.last_error or "no frame"}), 503
     return Response(frame, mimetype="image/jpeg")
 
 

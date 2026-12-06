@@ -271,6 +271,29 @@ events, so the 8 s read timeout has ~8x headroom. Test:
       thinking." / "Almost there." / "Hang on, still working on it.", once a
       turn, never without a filler first. Test: `tools/test_thinking_earcon.py`.
 
+## 360 camera (Insta360 X5) — 2026-12-05
+
+Third camera, to go on a pole behind and above him. `inmoov/around_camera.py`:
+the X5's 2880x1440 webcam mode is a panorama stitched in the camera; an ffmpeg
+reader copies its JPEGs out (OpenCV's undecoded frames come out rotated, and so
+do some sessions' frames from ffmpeg — `_whole()` repairs them). Opens on demand
+(panel 🔄 360° button — a WebGL look-around viewer: drag, pinch/scroll to zoom,
+double-click for front, Front/Right/Behind/Left and Flat buttons; plain stream at
+2048x1024, `?labels=1` for the flat fallback — `/camera/around/*`, or FRED's look tool with
+`camera: "around"` + optional `facing` front/right/behind/left), closes after
+60 s idle. Records to `logs/recordings/` (H.265 on the iGPU, ~20% of a core).
+Settings: `around.*`. Tests: `tools/test_around_camera.py`.
+
+- [ ] Mount it; set `around.forward_deg` (stand in front of him: centre of the
+      360 view should be you) and `around.mirror` (stand at his right: you should
+      be under RIGHT).
+- [ ] Move it to a USB 3 port. On 2026-12-05 it was on the USB 2 hub with the
+      WiFi dongle, reSpeaker and arm boards (~140 Mbit/s while open).
+- [ ] Does it come up in webcam mode by itself after a power cycle?
+- [ ] Next: obstacles all round from the panorama (floor-level, before backing
+      up or turning), "is anyone behind me" as a check the cart asks itself, arm
+      positions as seen from above.
+
 ## Field test at the 2026-12-09 STEM event
 
 Field-test mode (built 2026-11-16) records every turn in detail so the event
@@ -290,8 +313,17 @@ Day of:
       2026-11-17; `voice.capture.enabled` on (logs/utterances, 12 s each, 300
       newest kept, only what passes the wake gate). Earlier note: with the
       school's OK / a sign. After the event: re-bench wake + ASR on the clips.
+- [ ] Ryan: the venue's OK for a 360 video (it keeps everyone near him, with
+      sound) — and a sign, as for the audio.
 - [ ] Before doors: Event mode on, Field test on, a 📝 note with the room and setup
       ("gym, ~200 kids, robot on stage left, hotspot uplink").
+- [ ] Before doors, if recording: X5 on a USB 3 port (not the hub with the WiFi
+      dongle), in webcam mode, on mains/USB power; Admin → Field test →
+      **Record the 360 camera**. Badge shows length, size, free disk, restarts.
+- [ ] After: Record off; files are `logs/recordings/fred360-*.mp4` (10-min
+      segments, H.265 2880x1440 equirectangular + X5 stereo mic, ~9 GB/hour).
+      Players show them flat: for 360 playback, inject spherical metadata
+      (Google's spatial-media tool) or open them in a 360-aware player.
 - [ ] During: 👎 every awkward/wrong answer with a 3-word why; 📝 when the room
       changes (loud, WiFi down, a class arrives).
 - [ ] After: Field test off, ⬇ Download bundle, run the report, turn the fix

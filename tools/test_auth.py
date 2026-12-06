@@ -111,6 +111,9 @@ GATED = [
     "/api/poses", "/api/poses/go", "/api/poses/delete",
     # Routes decide how the arms move past each other; plan reads them.
     "/api/poses/plan", "/api/poses/route",
+    # Recording keeps a video of everyone around him. Watching the 360 feed
+    # stays open like the other cameras (/camera/*, not /api).
+    "/api/around/record",
 ]
 OPEN = [
     "/api/cart/stop",       # never, ever gated

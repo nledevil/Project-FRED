@@ -71,6 +71,20 @@ DEFAULT_SETTINGS = {
         # yet facing him, and its bearing is coarse. Missing model -> auto Haar.
         "detector": "yunet",
     },
+    "around": {
+        # The 360 camera (Insta360 X5, on a pole behind and above him), in its
+        # USB webcam mode. Opens when somebody watches or he looks, closes when
+        # idle. See inmoov/around_camera.py.
+        "enabled": True,
+        "device": "Insta360",          # card name in /sys/class/video4linux
+        # Where his front is in the camera's panorama, in degrees from its
+        # centre (positive = right), and whether left/right come out swapped.
+        # Check both once it is on the pole: stand in front, then at his right.
+        "forward_deg": 0.0,
+        "mirror": False,
+        "idle_stop_s": 60.0,           # close the camera this long after the last use
+        "keep_running": False,         # stream all the time (for obstacle watching, later)
+    },
     "mic_doa": {
         # Direction of arrival off the mic array (reSpeaker Flex / XVF3800): a
         # third bearing source for the face tracker, so he turns toward a voice

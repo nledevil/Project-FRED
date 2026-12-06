@@ -409,6 +409,15 @@
         <input type="checkbox" id="ftAudio" onchange="onFieldtest({audio: this.checked})"> Audio</label>
     </div>
     <div class="row" style="margin-bottom:12px">
+      <div class="label"><b>Record the 360 camera</b>
+        <span>video all around him plus its own microphone, to <code>logs/recordings/</code> &mdash;
+          a video of everyone near him, so only with the venue's OK</span></div>
+      <div class="grow"></div>
+      <span id="recStatus" class="badge">…</span>
+      <label class="switch" style="margin-left:10px">
+        <input type="checkbox" id="recOn" onchange="onRecord(this.checked)"> Record</label>
+    </div>
+    <div class="row" style="margin-bottom:12px">
       <input type="text" id="ftNoteText" placeholder="Field note — e.g. gym got loud" maxlength="500"
              style="flex:1" onkeydown="if(event.key==='Enter')ftAdminNote()">
       <button class="vbtn" onclick="ftAdminNote()">Add note</button>
@@ -1563,7 +1572,36 @@ function reflectFieldtest(f) {
   el.textContent = f.enabled ? `recording · ${f.turns} turns · ${f.flags} flags` : 'off';
   el.className = 'badge' + (f.enabled ? ' live' : '');
 }
-async function loadFieldtest() { reflectFieldtest(await api('/api/fieldtest')); }
+async function loadFieldtest() { reflectFieldtest(await api('/api/fieldtest')); loadRecord(); }
+let _recPoll = null;
+function fmtDur(s) {
+  s = Math.round(s || 0);
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = s % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(ss).padStart(2, '0');
+}
+function reflectRecord(r) {
+  if (!r) return;
+  document.getElementById('recOn').checked = !!r.recording;
+  const el = document.getElementById('recStatus');
+  const gb = ((r.bytes || 0) / 1e9).toFixed(1);
+  const again = r.restarts ? ` · restarted ${r.restarts}×` : '';
+  el.title = r.last_restart_reason ? 'last restart: ' + r.last_restart_reason : '';
+  el.textContent = r.restarting ? `restarting… ${fmtDur(r.seconds)}${again}`
+                 : r.recording ? `● ${fmtDur(r.seconds)} · ${gb} GB · ${r.free_gb} GB free${again}`
+                 : r.error ? 'stopped — ' + r.error
+                 : r.files && r.files.length ? `last: ${fmtDur(r.seconds)} · ${gb} GB · ${r.free_gb} GB free`
+                 : `off · ${r.free_gb} GB free`;
+  el.className = 'badge' + (r.recording ? ' live' : r.error ? ' mock' : '');
+  clearTimeout(_recPoll);
+  if (r.recording) _recPoll = setTimeout(loadRecord, 5000);
+}
+async function loadRecord() { reflectRecord(await api('/api/around/record')); }
+async function onRecord(on) {
+  const r = await api('/api/around/record', {on});
+  if (r.error) toast(r.error, true);
+  else toast(on ? 'Recording the 360 camera' : `Recording saved — ${(r.files || []).length} file(s)`);
+  reflectRecord(r);
+}
 async function onFieldtest(change) {
   reflectFieldtest(await api('/api/fieldtest', change));
   if ('enabled' in change) toast(change.enabled ? 'Field test on — recording every turn' : 'Field test off');

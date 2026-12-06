@@ -599,8 +599,9 @@ class Brain:
             self._last_frame.pop("eyes", None)
             self._last_look.pop("eyes", None)
         if name in self._ALL_MOVED:
-            self._last_frame.pop("wide", None)
-            self._last_look.pop("wide", None)
+            for key in [k for k in self._last_frame if k == "wide" or k.startswith("around")]:
+                self._last_frame.pop(key, None)
+                self._last_look.pop(key, None)
 
     def _look(self, which: str, tool_input: dict | None = None):
         """Answer the vision tool — with a picture, or with why there isn't one.
@@ -622,11 +623,19 @@ class Brain:
         # different things, so a wide look must never be answered with the eye
         # camera's frame just because that one is recent.
         source = str((tool_input or {}).get("camera") or "eyes")
-        if source not in ("eyes", "wide"):
+        if source not in ("eyes", "wide", "around"):
             source = "eyes"
+        facing = None
+        if source == "around":
+            facing = str((tool_input or {}).get("facing") or "") or None
+            if facing not in ("front", "right", "behind", "left"):
+                facing = None
+        # The 360 camera is cached per facing: "behind" must never be answered
+        # with the whole-circle picture or the front view.
+        key = f"around:{facing or 'all'}" if source == "around" else source
         now = time.monotonic()
-        waited = now - self._last_look.get(source, 0.0)
-        cached = self._last_frame.get(source)
+        waited = now - self._last_look.get(key, 0.0)
+        cached = self._last_frame.get(key)
         if cached is not None and waited < self._look_min_secs:
             # Inside the window, re-send the frame he already took rather than
             # grabbing a new one. It must be re-sent, not merely referred to:
@@ -636,12 +645,12 @@ class Brain:
             # picture back got a confidently wrong shirt colour in testing —
             # the exact fabrication this tool exists to stop.
             return self._frame_blocks(cached, source,
-                                      f"a moment ago ({waited:.0f}s)")
-        jpeg, why = commands.capture_view(self.ctx, source=source)
+                                      f"a moment ago ({waited:.0f}s)", facing)
+        jpeg, why = commands.capture_view(self.ctx, source=source, facing=facing)
         if jpeg is None:
             return why
-        self._last_look[source] = now
-        self._last_frame[source] = jpeg
+        self._last_look[key] = now
+        self._last_frame[key] = jpeg
         if source == "eyes" and self._face_recall_on():
             # A frame taken because somebody asked him to look is the best kind
             # of evidence there is — he is pointed at the person. Only the eye
@@ -649,13 +658,21 @@ class Brain:
             # and lens-warped, and a cascade pass over it costs far more than
             # the frame is worth.
             self.faces.observe_jpeg(jpeg)
-        return self._frame_blocks(jpeg, source, "right now")
+        return self._frame_blocks(jpeg, source, "right now", facing)
 
     @staticmethod
-    def _frame_blocks(jpeg: bytes, source: str, when: str) -> list[dict]:
+    def _frame_blocks(jpeg: bytes, source: str, when: str,
+                      facing: str | None = None) -> list[dict]:
         """Wrap a JPEG as the content blocks of a tool_result."""
-        lens = ("your wide chest camera, which takes in the whole room"
-                if source == "wide" else "your eye camera, pointed where you are facing")
+        if source == "around":
+            lens = (f"your 360 camera, looking {facing if facing != 'behind' else 'behind you'}"
+                    if facing else
+                    "your 360 camera, all the way around you at once (a "
+                    "panorama: FRONT in the middle, RIGHT and LEFT to either "
+                    "side, BEHIND at both edges)")
+        else:
+            lens = ("your wide chest camera, which takes in the whole room"
+                    if source == "wide" else "your eye camera, pointed where you are facing")
         return [
             {"type": "image",
              "source": {"type": "base64", "media_type": "image/jpeg",
@@ -720,6 +737,8 @@ class Brain:
                 "vision_ready": bool(self.vision and self._client is not None
                                      and cam is not None and cam.available()),
                 "vision_wide_ready": bool(spotter is not None and spotter.is_running()),
+                "vision_around_ready": bool(getattr(self.ctx, "around", None) is not None
+                                            and self.ctx.around.present()),
                 "vision_min_seconds": self._look_min_secs,
                 # Faces: the switch, whether it could work, and how many people
                 # are in memory right now. Deliberately a count and not the
