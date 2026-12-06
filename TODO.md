@@ -293,8 +293,12 @@ Settings: `around.*`. Tests: `tools/test_around_camera.py`.
 - [ ] Mount it; set `around.forward_deg` (stand in front of him: centre of the
       360 view should be you) and `around.mirror` (stand at his right: you should
       be under RIGHT).
-- [ ] Move it to a USB 3 port. On 2026-12-05 it was on the USB 2 hub with the
-      WiFi dongle, reSpeaker and arm boards (~140 Mbit/s while open).
+- [ ] Try it on the PanaCast's USB 3 hub (bus 4, `4-1`, 3 ports free). On
+      2026-12-05 it linked at USB 2 (480M) on hub `3-1` beside the three
+      RP2040s (arm boards + power board) — not the WiFi dongle (`3-3`) or the
+      reSpeaker (`3-2`), which have their own ports. `3-1` looks like the USB 2
+      half of the empty USB 3 hub `2-1`, so if it still links at 480M on bus 4,
+      it is the X5 or its cable, and ~140 Mbit/s fits USB 2 anyway.
 - [ ] Does it come up in webcam mode by itself after a power cycle?
 - [ ] Next: obstacles all round from the panorama (floor-level, before backing
       up or turning), "is anyone behind me" as a check the cart asks itself, arm
@@ -323,8 +327,8 @@ Day of:
       sound) — and a sign, as for the audio.
 - [ ] Before doors: Event mode on, Field test on, a 📝 note with the room and setup
       ("gym, ~200 kids, robot on stage left, hotspot uplink").
-- [ ] Before doors, if recording: X5 on a USB 3 port (not the hub with the WiFi
-      dongle), in webcam mode, on mains/USB power; Admin → Field test →
+- [ ] Before doors, if recording: X5 on its own hub (not with the arm boards),
+      in webcam mode, on mains/USB power; Admin → Field test →
       **Record the 360 camera**. Badge shows length, size, free disk, restarts.
 - [ ] After: Record off; files are `logs/recordings/fred360-*.mp4` (10-min
       segments, H.265 2880x1440 equirectangular + X5 stereo mic, ~9 GB/hour).
