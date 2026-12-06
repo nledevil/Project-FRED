@@ -109,6 +109,8 @@ GATED = [
     # Poses: playing one moves every joint in it, and the list is part of the
     # arm setup it sits beside.
     "/api/poses", "/api/poses/go", "/api/poses/delete",
+    # Routes decide how the arms move past each other; plan reads them.
+    "/api/poses/plan", "/api/poses/route",
 ]
 OPEN = [
     "/api/cart/stop",       # never, ever gated
