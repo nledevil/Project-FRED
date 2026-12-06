@@ -1,0 +1,158 @@
+{
+  "poses": {
+    "storage": {
+      "joints": {
+        "l_bicep_rotate": {
+          "deg": 0.0,
+          "f": 0.0,
+          "max": 170.0,
+          "min": 0.0
+        },
+        "l_elbow": {
+          "deg": 157.0,
+          "f": 1.0,
+          "max": 157.0,
+          "min": 70.0
+        },
+        "l_index": {
+          "deg": 174.0,
+          "f": 0.9655,
+          "max": 180.0,
+          "min": 6.0
+        },
+        "l_middle": {
+          "deg": 145.0,
+          "f": 1.0,
+          "max": 145.0,
+          "min": 0.0
+        },
+        "l_pinky": {
+          "deg": 127.0,
+          "f": 0.9684,
+          "max": 130.0,
+          "min": 35.0
+        },
+        "l_ring": {
+          "deg": 156.0,
+          "f": 0.9667,
+          "max": 160.0,
+          "min": 40.0
+        },
+        "l_shoulder": {
+          "deg": 125.0,
+          "f": 0.0,
+          "max": 175.0,
+          "min": 125.0
+        },
+        "l_shoulder_rotate": {
+          "deg": 102.0,
+          "f": 0.6,
+          "max": 170.0,
+          "min": 0.0
+        },
+        "l_thumb": {
+          "deg": 110.0,
+          "f": 1.0,
+          "max": 110.0,
+          "min": 24.0
+        },
+        "l_wrist": {
+          "deg": 0.0,
+          "f": 0.0,
+          "max": 180.0,
+          "min": 0.0
+        },
+        "r_bicep_rotate": {
+          "deg": 0.0,
+          "f": 0.0,
+          "max": 180.0,
+          "min": 0.0
+        },
+        "r_elbow": {
+          "deg": 135.0,
+          "f": 1.0,
+          "max": 135.0,
+          "min": 45.0
+        },
+        "r_index": {
+          "deg": 35.0,
+          "f": 0.0357,
+          "max": 170.0,
+          "min": 30.0
+        },
+        "r_middle": {
+          "deg": 28.0,
+          "f": 0.0,
+          "max": 160.0,
+          "min": 28.0
+        },
+        "r_pinky": {
+          "deg": 70.0,
+          "f": 0.2609,
+          "max": 155.0,
+          "min": 40.0
+        },
+        "r_ring": {
+          "deg": 45.0,
+          "f": 0.08,
+          "max": 160.0,
+          "min": 35.0
+        },
+        "r_shoulder": {
+          "deg": 66.0,
+          "f": 0.0,
+          "max": 115.0,
+          "min": 66.0
+        },
+        "r_shoulder_rotate": {
+          "deg": 124.0,
+          "f": 0.7294,
+          "max": 170.0,
+          "min": 0.0
+        },
+        "r_thumb": {
+          "deg": 6.0,
+          "f": 0.0522,
+          "max": 115.0,
+          "min": 0.0
+        },
+        "r_wrist": {
+          "deg": 160.0,
+          "f": 0.8889,
+          "max": 180.0,
+          "min": 0.0
+        }
+      },
+      "parts": [
+        "left_arm",
+        "left_hand",
+        "right_arm",
+        "right_hand"
+      ],
+      "route": {
+        "enter": [
+          [
+            "left_hand",
+            "left_arm"
+          ],
+          [
+            "right_hand",
+            "right_arm"
+          ]
+        ],
+        "leave": [
+          [
+            "right_hand",
+            "right_arm"
+          ],
+          [
+            "left_hand",
+            "left_arm"
+          ]
+        ],
+        "via": null
+      },
+      "saved_at": "2026-12-05T16:48:07"
+    }
+  }
+}
