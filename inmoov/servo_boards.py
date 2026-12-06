@@ -759,6 +759,15 @@ class ServoBoards:
                 "channels": channels, "servos": servos,
             })
         boards.sort(key=lambda x: (not x["online"], x["side"] or "~", x["uid"]))
+        return {"boards": boards, "power": self.describe_power(),
+                "strangers": [{"port": p, "error": e}
+                              for p, e in sorted(self._strangers.items())],
+                "joints": JOINTS, "sides": list(SIDES), "channels": CHANNELS,
+                "stopped": self._stopped, "audit": self._audit, "mock": self.mock}
+
+    def describe_power(self) -> dict:
+        """The arm power board's part of describe() — small enough for the
+        slider's hot path, which needs it because a move can switch an arm on."""
         plink = self._power_link()
         known_power = plink or next(iter(self._power.values()), None)
         power = {"present": known_power is not None,
@@ -771,11 +780,7 @@ class ServoBoards:
                  "tripped": plink.tripped if plink else None,
                  "error": None if plink else (known_power.error if known_power
                                               else "not connected")}
-        return {"boards": boards, "power": power,
-                "strangers": [{"port": p, "error": e}
-                              for p, e in sorted(self._strangers.items())],
-                "joints": JOINTS, "sides": list(SIDES), "channels": CHANNELS,
-                "stopped": self._stopped, "audit": self._audit, "mock": self.mock}
+        return power
 
     # ---- angle maths ------------------------------------------------------
     @staticmethod

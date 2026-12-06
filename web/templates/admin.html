@@ -1904,7 +1904,14 @@ async function pumpTune() {
     const m = TUNE_NEXT; TUNE_NEXT = null;
     const d = await api(`/api/servo_boards/${m.uid}/tune`, {joint: m.joint, angle: m.angle, raw: m.raw});
     if (d.error) { TUNE_NEXT = null; toast(d.error, true); renderBoards(d); }
-    else noteCurrent(m.uid, m.joint, d.angle);
+    else {
+      noteCurrent(m.uid, m.joint, d.angle);
+      // A move switches its arm's supply on: keep the Arm power rows honest.
+      if (d.power && BOARDS && JSON.stringify(d.power) !== JSON.stringify(BOARDS.power)) {
+        BOARDS.power = d.power;
+        renderPower(BOARDS);
+      }
+    }
   }
   TUNE_BUSY = false;
 }

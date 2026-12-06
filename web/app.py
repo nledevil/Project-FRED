@@ -2254,7 +2254,9 @@ def api_servo_board_tune(uid):
         return jsonify({"error": str(e), **_boards.describe()}), 409
     if data.get("enable"):
         return jsonify({"angle": applied, **_boards.describe()})
-    return jsonify({"angle": applied})       # the slider's hot path: keep it small
+    # The slider's hot path: keep it small. Power rides along because a move
+    # switches its arm's supply on, and the Arm power rows must show it.
+    return jsonify({"angle": applied, "power": _boards.describe_power()})
 
 
 @app.post("/api/servo_boards/<uid>/rest")

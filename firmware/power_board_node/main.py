@@ -1,7 +1,7 @@
 # FRED arm power node — Waveshare RP2040-Zero (MicroPython)
 #
-# Switches the servo supply (V+) of each arm through a MOSFET module, one GPIO
-# per arm. It exists because the arms' servos are digital: they hold their
+# Switches the servo supply (V+) of each arm through a relay, one GPIO per
+# arm. It exists because the arms' servos are digital: they hold their
 # last position with no signal at all, so "relax" on the servo board stops
 # commanding but leaves the arm stiff and drawing current. Only cutting V+
 # lets an arm go limp, and only cutting V+ is a real stop.
@@ -17,11 +17,17 @@
 #     weight when this happens.
 #   * Only the pins in OUT_PINS can be switched, whatever the host asks.
 #
-# OFF only holds while this board runs. Unplugged or in reset the pins float,
-# and what the arm does then is up to the MOSFET module's own gate pull-down.
+# OFF only holds while this board runs. Unplugged or in reset the pins float;
+# the relay module's input is active-low, so a floating (or weakly pulled-down)
+# pin cannot light its PC817 and the relay stays off. With the module's VCC on
+# this board's 3V3, a dead board means no input power and relays off.
 #
-# WIRING: MOSFET module trigger/signal -> GP28 and GP29 (one module each),
-#         module GND -> GND here. Servo supply through the modules' load side.
+# WIRING: dual relay module (PC817 opto inputs, active-low), JD-VCC jumper OFF:
+#         IN1 -> GP28, IN2 -> GP29, VCC -> 3V3, JD-VCC -> 5V, GND -> GND.
+#         Load side switches V+ (high side): supply + -> COM, NO -> PCA9685 V+.
+#         Ground runs supply -> PCA9685 directly, never through a switch —
+#         the PCA9685 ties servo GND to logic GND, so a low-side switch would
+#         send servo current home through the RP2040, USB and the NUC.
 #
 # PROTOCOL: one JSON object per line each way over USB serial. Every command is
 # answered with one status line.
@@ -45,7 +51,7 @@ from machine import Pin, unique_id
 # ---- CONFIG (edit these) --------------------------------------------------
 NODE_ID = "power_board"
 OUT_PINS = (28, 29)
-ACTIVE_HIGH = True         # trigger high = MOSFET on = arm powered
+ACTIVE_HIGH = False        # relay module: IN low = PC817 lit = relay on = arm powered
 HOST_TIMEOUT_MS = 3000     # silence from the host before everything goes off
 MAX_LINE = 512
 # ---------------------------------------------------------------------------
