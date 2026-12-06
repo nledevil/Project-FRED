@@ -1042,7 +1042,8 @@ function startCam() {
   const pano = CAM_SRC === 'around' && startPano();
   if (!pano) {
     img.onerror = () => { document.getElementById('camMsg').textContent = 'Stream error'; stopCam(); };
-    img.src = CAM_URL[CAM_SRC] + (CAM_SRC === 'around' ? '?labels=1&' : '?')
+    img.src = CAM_URL[CAM_SRC]
+              + (CAM_SRC === 'around' ? '?labels=1&why=' + encodeURIComponent(PANO.why || '?') + '&' : '?')
               + 't=' + performance.now();  // cache-bust so it (re)connects
     img.hidden = false;
   }
@@ -1078,7 +1079,7 @@ function stopCam() {
 // with, rather than a stretched strip. The stream is read with fetch() and
 // each JPEG decoded with createImageBitmap, because painting an MJPEG <img>
 // into WebGL depends on the browser; this does not.
-const PANO = {gl: null, prog: null, tex: null, u: {}, yaw: 0, pitch: 0, fov: 90,
+const PANO = {mode: null, why: '', gl: null, prog: null, tex: null, u: {}, yaw: 0, pitch: 0, fov: 90,
               flat: false, abort: null, frames: 0, decoding: false, raf: 0,
               aim: null, pointers: new Map(), pinch: 0};
 
@@ -1109,11 +1110,38 @@ void main(){
   gl_FragColor = texture2D(tex, vec2(fract(uv.x), clamp(uv.y, 0.0, 1.0)));
 }`;
 
+// WebGL first; a plain 2D canvas if the browser has none (hardware
+// acceleration off, or a GPU Chrome blocks — Chrome no longer falls back to
+// software WebGL on its own). PANO.why says what was skipped and why; it rides
+// along on the stream URL so the server log shows which viewer a browser got.
 function panoInit() {
-  if (PANO.gl) return true;
-  const c = document.getElementById('panoCanvas');
-  const gl = c.getContext('webgl', {antialias: false, preserveDrawingBuffer: false});
-  if (!gl) return false;
+  if (PANO.mode) return true;
+  let c = document.getElementById('panoCanvas');
+  const why = [];
+  if (panoInitGL(c, why)) {
+    PANO.mode = 'gl';
+  } else {
+    if (PANO.glCtx) {                   // a canvas with a WebGL context can't do 2D
+      const fresh = c.cloneNode(false);
+      c.replaceWith(fresh); c = fresh;
+      PANO.glCtx = null;
+    }
+    const ctx = c.getContext('2d');
+    if (!ctx) { PANO.why = why.concat('no 2D canvas').join('; '); return false; }
+    Object.assign(PANO, {mode: '2d', ctx, src: null, map: null, mapKey: '',
+                         scratch: document.createElement('canvas')});
+  }
+  PANO.why = why.join('; ');
+  panoBindInput(c);
+  new ResizeObserver(panoDraw).observe(c);
+  return true;
+}
+
+function panoInitGL(c, why) {
+  const gl = c.getContext('webgl', {antialias: false, preserveDrawingBuffer: false})
+          || c.getContext('experimental-webgl');
+  if (!gl) { why.push('no WebGL'); return false; }
+  PANO.glCtx = gl;
   const sh = (type, src) => {
     const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
@@ -1143,10 +1171,9 @@ function panoInit() {
     Object.assign(PANO, {gl, prog, tex});
   } catch (e) {
     console.warn('360 viewer: WebGL setup failed', e);
+    why.push('WebGL failed: ' + String(e.message || e).slice(0, 80));
     return false;
   }
-  panoBindInput(c);
-  new ResizeObserver(panoDraw).observe(c);
   return true;
 }
 
@@ -1154,12 +1181,14 @@ function panoDraw() {
   if (PANO.raf) return;
   PANO.raf = requestAnimationFrame(() => {
     PANO.raf = 0;
-    const {gl, u} = PANO;
-    if (!gl) return;
-    const c = gl.canvas;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.round(c.clientWidth * dpr));
-    const h = Math.max(1, Math.round(c.clientHeight * dpr));
+    if (!PANO.mode) return;
+    const c = document.getElementById('panoCanvas');
+    // The 2D viewer works out every pixel on the CPU, so it draws at most
+    // ~800 px across and lets the browser scale it up.
+    const scale = PANO.mode === 'gl' ? Math.min(window.devicePixelRatio || 1, 2)
+                : Math.min(1, 800 / Math.max(c.clientWidth, 1));
+    const w = Math.max(1, Math.round(c.clientWidth * scale));
+    const h = Math.max(1, Math.round(c.clientHeight * scale));
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
     if (PANO.aim !== null) {           // glide toward a button's direction
       let d = ((PANO.aim - PANO.yaw + 540) % 360) - 180;
@@ -1167,6 +1196,8 @@ function panoDraw() {
       else { PANO.yaw += d * 0.18; panoDraw(); }
       PANO.pitch *= 0.82;
     }
+    if (PANO.mode === '2d') { panoDraw2D(w, h); panoHud(); return; }
+    const {gl, u} = PANO;
     gl.viewport(0, 0, w, h);
     gl.uniform2f(u.res, w, h);
     gl.uniform1f(u.yaw, PANO.yaw * Math.PI / 180);
@@ -1176,6 +1207,56 @@ function panoDraw() {
     if (PANO.frames) gl.drawArrays(gl.TRIANGLES, 0, 3);
     panoHud();
   });
+}
+
+// The shader's maths on the CPU: for each output pixel, which panorama pixel
+// it sees. The table is rebuilt only when the view changes (drag, zoom,
+// resize); a new frame just reuses it, so playback costs one copy per pixel.
+function panoMap2D(w, h, sw, sh) {
+  const key = [w, h, sw, sh, PANO.yaw.toFixed(2), PANO.pitch.toFixed(2),
+               PANO.fov.toFixed(2), PANO.flat].join();
+  if (PANO.mapKey === key) return PANO.map;
+  const map = new Int32Array(w * h);
+  const aspect = w / h, PI = Math.PI;
+  const yaw = PANO.yaw * PI / 180, pitch = PANO.pitch * PI / 180;
+  const t = Math.tan(PANO.fov * PI / 360);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch), cy = Math.cos(yaw), sy = Math.sin(yaw);
+  let i = 0;
+  for (let y = 0; y < h; y++) {
+    const py = 1 - 2 * (y + 0.5) / h;
+    for (let x = 0; x < w; x++, i++) {
+      const px = 2 * (x + 0.5) / w - 1;
+      let u, v;
+      if (PANO.flat) {
+        let qx = px, qy = py;
+        if (aspect > 2) qx *= aspect / 2; else qy *= 2 / aspect;
+        if (Math.abs(qx) > 1 || Math.abs(qy) > 1) { map[i] = -1; continue; }
+        u = qx * 0.5 + 0.5 + yaw / (2 * PI); v = 0.5 - qy * 0.5;
+      } else {
+        let dx = px * t * aspect, dy = py * t, dz = 1;
+        const n = Math.hypot(dx, dy, dz); dx /= n; dy /= n; dz /= n;
+        const y1 = dy * cp + dz * sp, z1 = -dy * sp + dz * cp;
+        const x2 = dx * cy + z1 * sy, z2 = -dx * sy + z1 * cy;
+        u = Math.atan2(x2, z2) / (2 * PI) + 0.5;
+        v = 0.5 - Math.asin(Math.max(-1, Math.min(1, y1))) / PI;
+      }
+      u -= Math.floor(u);
+      const sx = Math.min(sw - 1, (u * sw) | 0), syy = Math.min(sh - 1, Math.max(0, (v * sh) | 0));
+      map[i] = syy * sw + sx;
+    }
+  }
+  PANO.map = map; PANO.mapKey = key;
+  return map;
+}
+
+function panoDraw2D(w, h) {
+  const {ctx, src} = PANO;
+  if (!src) return;
+  const map = panoMap2D(w, h, src.width, src.height);
+  if (!PANO.out || PANO.out.width !== w || PANO.out.height !== h) PANO.out = ctx.createImageData(w, h);
+  const from = new Uint32Array(src.data.buffer), to = new Uint32Array(PANO.out.data.buffer);
+  for (let i = 0; i < map.length; i++) { const k = map[i]; to[i] = k < 0 ? 0xff000000 : from[k]; }
+  ctx.putImageData(PANO.out, 0, 0);
 }
 
 function panoHud() {
@@ -1244,7 +1325,10 @@ function panoBindInput(c) {
 // / that many bytes". Only the newest frame is decoded; if decoding falls
 // behind, frames in between are skipped rather than queued.
 async function panoStream(signal) {
-  const r = await fetch(CAM_URL.around + '?t=' + performance.now(), {signal, cache: 'no-store'});
+  // view= and why= are for the server log only: which viewer this browser got.
+  const r = await fetch(CAM_URL.around + '?view=' + PANO.mode
+                        + (PANO.why ? '&why=' + encodeURIComponent(PANO.why) : '')
+                        + '&t=' + performance.now(), {signal, cache: 'no-store'});
   if (!r.ok || !r.body) {
     let why = 'no stream';
     try { why = (await r.json()).error || why; } catch (e) { /* not JSON */ }
@@ -1281,11 +1365,19 @@ async function panoStream(signal) {
 async function panoShow(jpeg) {
   PANO.decoding = true;
   try {
-    const bmp = await createImageBitmap(new Blob([jpeg], {type: 'image/jpeg'}));
-    const {gl, tex} = PANO;
-    if (gl && PANO.abort) {
+    const bmp = await panoDecode(jpeg);
+    if (PANO.abort && PANO.mode === 'gl') {
+      const {gl, tex} = PANO;
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, bmp);
+    } else if (PANO.abort && PANO.mode === '2d') {
+      const sc = PANO.scratch, bw = bmp.width, bh = bmp.height;
+      if (sc.width !== bw || sc.height !== bh) { sc.width = bw; sc.height = bh; }
+      const sctx = sc.getContext('2d', {willReadFrequently: true});
+      sctx.drawImage(bmp, 0, 0);
+      PANO.src = sctx.getImageData(0, 0, bw, bh);
+    }
+    if (PANO.abort) {
       if (!PANO.frames++) document.getElementById('panoWait').hidden = true;
       panoDraw();
     }
@@ -1297,10 +1389,26 @@ async function panoShow(jpeg) {
   }
 }
 
+// A JPEG as something drawImage/texImage2D take: an ImageBitmap where the
+// browser has createImageBitmap, an <img> from a blob URL where it does not.
+function panoDecode(jpeg) {
+  const blob = new Blob([jpeg], {type: 'image/jpeg'});
+  if (window.createImageBitmap) return createImageBitmap(blob);
+  return new Promise((ok, bad) => {
+    const img = new Image(), url = URL.createObjectURL(blob);
+    img.onload = () => { URL.revokeObjectURL(url); ok(img); };
+    img.onerror = e => { URL.revokeObjectURL(url); bad(e); };
+    img.src = url;
+  });
+}
+
 function startPano() {
-  if (!window.createImageBitmap || !window.fetch) return false;
+  if (!window.fetch || !window.ReadableStream) {
+    PANO.why = 'no fetch streaming';
+    return false;
+  }
   const box = document.getElementById('pano');
-  box.hidden = false;                       // must be laid out before WebGL sizes it
+  box.hidden = false;                       // must be laid out before the canvas sizes
   if (!panoInit()) { box.hidden = true; return false; }
   PANO.frames = 0;
   document.getElementById('panoWait').hidden = false;
