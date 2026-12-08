@@ -339,6 +339,24 @@ Day of:
       changes (loud, WiFi down, a class arrives).
 - [ ] After: Field test off, ⬇ Download bundle, run the report, turn the fix
       list into TODO items.
+- [ ] After: copy `logs/utterances` off first (only the 300 newest are kept),
+      then bench **Cohere Transcribe 2 Nano** (450M, Apache 2.0, released
+      2026-12-07, `CohereLabs/cohere-transcribe-2.0-nano`) against Parakeet v2
+      on those real clips: WER, and time per utterance on the NUC. Switch only
+      if it clearly hears kids at a distance better and stays under ~0.3 s.
+      Why it might: Cohere's numbers put it ahead of Parakeet **v3** (avg WER
+      5.77 vs 6.95; AMI 7.70 vs 9.01; far-field 12.95), but not against our
+      v2, all self-reported, and nothing on children's speech. The catches:
+      - No OpenVINO/ONNX export. Its decoder writes token by token, so only
+        the encoder could go on the NPU, and it is probably slower than
+        Parakeet's 0.07 s.
+      - Needs transformers from git (not in a release yet); a third-party
+        CPU GGUF exists (cstr/cohere-transcribe-2.0-nano-GGUF).
+      - Offline only (fine: we transcribe after the utterance ends); no
+        hotwords.
+      - The 2B model is too heavy to be his always-on ear.
+      Add it as an engine in `tools/bench_transcribers.py` next to
+      whisper/parakeet.
 
 ## Smart fillers (2026-11-16)
 
